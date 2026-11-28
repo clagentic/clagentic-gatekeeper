@@ -290,15 +290,9 @@ func (h *ClaudeCode) ensureAgent(p Payload) (Record, string, error) {
 	if !ok {
 		return Record{}, "no-session", errors.New("no session assertion to issue a child from")
 	}
-	token, err := os.ReadFile(filepath.Join(parent.Dir, identity.DeliveryFile))
+	issued, decision, err := h.issueChild(p, parent)
 	if err != nil {
-		return Record{}, "no-session", fmt.Errorf("read the session assertion: %w", err)
-	}
-	issued, err := h.Issuer.IssueChild(identity.ChildRequest{
-		ParentToken: strings.TrimSpace(string(token)), AgentType: p.AgentType, AgentID: p.AgentID,
-	})
-	if err != nil {
-		return Record{}, "issue-failed", err
+		return Record{}, decision, err
 	}
 	if err := CheckDeliverable(issued.Dir); err != nil {
 		return Record{}, "undeliverable", err
@@ -319,6 +313,49 @@ func (h *ClaudeCode) ensureAgent(p Payload) (Record, string, error) {
 		return other, "agent-known", nil
 	}
 	return rec, "child-issued", nil
+}
+
+// issueChild asks for the agent's child assertion from the session's stored one.
+// The issuer keeps its parent tokens in memory, so after it restarts it refuses a
+// session assertion issued by the previous process with parent_unknown. That one
+// refusal is answered with one new session assertion (the same definition, stored
+// as a refresh stores it) and one more attempt; any other refusal, and a second
+// failure of any kind, is returned as it is. The old directory is left for the
+// issuer's reaper.
+func (h *ClaudeCode) issueChild(p Payload, parent Record) (*identity.Issued, string, error) {
+	issue := func(dir string) (*identity.Issued, string, error) {
+		token, err := os.ReadFile(filepath.Join(dir, identity.DeliveryFile))
+		if err != nil {
+			return nil, "no-session", fmt.Errorf("read the session assertion: %w", err)
+		}
+		issued, err := h.Issuer.IssueChild(identity.ChildRequest{
+			ParentToken: strings.TrimSpace(string(token)), AgentType: p.AgentType, AgentID: p.AgentID,
+		})
+		if err != nil {
+			return nil, "issue-failed", err
+		}
+		return issued, "", nil
+	}
+	issued, decision, err := issue(parent.Dir)
+	if err == nil {
+		return issued, "", nil
+	}
+	ie, ok := identity.IsIssueError(err)
+	if decision != "issue-failed" || !ok || ie.Code != identity.CodeParentUnknown {
+		return nil, decision, err
+	}
+	fresh, err := h.requestSession(parent.Definition)
+	if err != nil {
+		return nil, "reissue-failed", err
+	}
+	if err := CheckDeliverable(fresh.Dir); err != nil {
+		return nil, "undeliverable", err
+	}
+	parent.Dir, parent.ExpiresAt = fresh.Dir, fresh.ExpiresAt
+	if err := h.Store.Put(p.SessionID, "", parent); err != nil {
+		return nil, "state-failed", err
+	}
+	return issue(parent.Dir)
 }
 
 func (h *ClaudeCode) subagentStop(p Payload) (string, error) {

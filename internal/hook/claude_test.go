@@ -672,3 +672,65 @@ func TestStateDirectoryOthersCanWriteIsRefused(t *testing.T) {
 		t.Fatalf("log %q", h.log())
 	}
 }
+
+// After a serve restart the issuer no longer knows the stored session assertion.
+// The child issue answers its parent_unknown refusal with one new session
+// assertion and one more attempt, and nothing else.
+func TestChildIssueAfterIssuerRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		viaBash      bool
+		setup        func(f *fakeIssuer)
+		wantSessions int // issue-session calls in total, the start's included
+		wantChildren int
+		wantChild    bool
+		wantNewDir   bool
+	}{
+		{"AC1 subagent-start re-issues once", false, func(f *fakeIssuer) {}, 2, 2, true, true},
+		{"AC2 bash fallback re-issues once", true, func(f *fakeIssuer) {}, 2, 2, true, true},
+		{"AC3 another refusal code changes nothing", false, func(f *fakeIssuer) { f.RefuseChild = map[string]bool{"example-builder": true} }, 1, 1, false, false},
+		{"AC4 parent_unknown twice stops after one re-issue", false, func(f *fakeIssuer) { f.ParentUnknown = true }, 2, 2, false, true},
+		{"AC4 failing re-issue is not retried", false, func(f *fakeIssuer) { f.Fail = true }, 2, 1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, ModeEnforce)
+			h.hook.Origin = "agent"
+			startSession(t, h, "example-builder")
+			before, _, err := h.hook.Store.Get(testSession, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.fake.restart()
+			tc.setup(h.fake)
+			if tc.viaBash {
+				h.fire(EventPreToolUseBash, bashPayload("late-agent", "example-builder", programCommand))
+			} else {
+				startAgent(t, h, "late-agent", "example-builder")
+			}
+			sessions, children := h.fake.counts()
+			if sessions != tc.wantSessions || children != tc.wantChildren {
+				t.Fatalf("issue-session %d (want %d), issue-child %d (want %d)", sessions, tc.wantSessions, children, tc.wantChildren)
+			}
+			_, gotChild, err := h.hook.Store.Get(testSession, "late-agent")
+			if err != nil || gotChild != tc.wantChild {
+				t.Fatalf("child record %v (want %v), err %v", gotChild, tc.wantChild, err)
+			}
+			after, _, err := h.hook.Store.Get(testSession, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (after.Dir != before.Dir) != tc.wantNewDir {
+				t.Fatalf("session dir changed: %v, want %v", after.Dir != before.Dir, tc.wantNewDir)
+			}
+			if tc.wantNewDir && (after.Definition != "example-builder" || after.StartAgentType != "example-builder" || after.ExpiresAt == 0) {
+				t.Fatalf("session record lost its fields: %+v", after)
+			}
+			if tc.wantChild {
+				reqs := h.fake.childRequests()
+				if reqs[0].ParentToken == reqs[1].ParentToken || !strings.HasPrefix(reqs[1].ParentToken, "session-token-") {
+					t.Fatalf("second attempt reused the old token: %+v", reqs)
+				}
+			}
+		})
+	}
+}
