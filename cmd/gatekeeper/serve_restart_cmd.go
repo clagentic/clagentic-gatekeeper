@@ -105,7 +105,9 @@ func runServeRestartWith(args []string, host restartHost, stdout io.Writer) erro
 		fmt.Fprintf(stdout, "unit %s: restart failed: %v\n", *unit, err)
 		return errServeRestartFailed
 	}
-	deadline := start.Add(*wait)
+	// --wait bounds the wait after the restart returns, so the synchronous
+	// try-restart does not eat into it; the printed duration still spans both.
+	deadline := host.Now().Add(*wait)
 	for {
 		err = host.SocketAnswers(sock)
 		if err == nil {
