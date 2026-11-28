@@ -789,6 +789,40 @@ succeeds, not when the socket file appears. A consumer that reads `jwks_path`
 directly should wait for that answer too: on a first start the file is absent
 until then, and after a restart it still holds the previous key set until then.
 
+#### Restarting onto a new build: `serve-restart`
+
+`gatekeeper serve-restart --binary <path> [--unit <unit>] [--expect-commit <sha>] [--wait <duration>] [--socket <path>] [--config <path>]`
+brings a running `serve` onto the build you just installed, and proves it. It
+asks for no confirmation.
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--binary` | required | The installed gatekeeper binary the running serve must be. |
+| `--unit` | `clagentic-gatekeeper.service` | The systemd unit that runs `serve`. |
+| `--expect-commit` | unset | Commit the running serve must report; checked only when set. |
+| `--wait` | `30s` | Longest wait for the socket to answer after the restart. |
+| `--socket`, `--config` | as for `self-check` | Which socket to wait on. |
+
+Behaviour:
+
+- Unit not installed: prints one line and exits 0; nothing is restarted.
+- Unit installed but not active: prints one line and exits 0; the unit is not
+  started. The command only ever restarts a unit that is already active.
+- Unit active: restarts it and polls the socket until it answers a request
+  (`Type=simple` has no readiness signal). No other work runs between the
+  restart and that wait. It prints the restart-to-ready duration, then reads
+  `MainPID` and runs `/proc/<MainPID>/exe version --json`, the exact image the
+  serve process loaded, and compares its commit with `<binary> version --json`
+  and with `--expect-commit`. Both commits are printed.
+- A commit mismatch, a build with no commit, `MainPID` 0, or a socket that does
+  not answer within `--wait` prints a failure line naming what differed and
+  exits 1.
+
+The repo's `.clagentic/loadout/config.yaml` runs it as a post-merge step after
+the install and `version` readback, with `--expect-commit {merged_sha}`, so a
+merge brings the running issuer onto the merged build. Agents that mint through
+the socket see it unavailable for the restart-to-ready window only.
+
 ### Who may ask
 
 This release serves callers that run as the serving uid, and only those. The
