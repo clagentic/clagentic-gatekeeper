@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,8 +259,39 @@ func (h *ClaudeCode) userPromptSubmit(p Payload) (string, error) {
 }
 
 func (h *ClaudeCode) subagentStart(p Payload) (string, error) {
-	_, decision, err := h.ensureAgent(p)
+	_, decision, err := h.ensureAgent(p, &sessionReissue{})
 	return decision, err
+}
+
+// sessionReissue carries the one new session assertion a single hook event may
+// request, whichever trigger fires first: parent_unknown after an issuer restart,
+// or a delivery directory that no longer exists. A second failure of any kind is
+// returned as it is.
+type sessionReissue struct{ done bool }
+
+// missing reports a delivery directory, or the assertion file in it, that does
+// not exist, which is what an issuer restart that removed its spawn root leaves.
+// Any other way a directory fails dirUsable is not recovered.
+func missing(err error) bool { return errors.Is(err, fs.ErrNotExist) }
+
+// reissueSession requests a new session assertion from the stored definition and
+// stores it as a refresh stores it. The old directory, if it still exists, is left
+// for the issuer's reaper. It returns the updated record, or the decision and
+// error of the step that failed.
+func (h *ClaudeCode) reissueSession(sessionID string, rec Record, re *sessionReissue) (Record, string, error) {
+	re.done = true
+	fresh, err := h.requestSession(rec.Definition)
+	if err != nil {
+		return rec, "reissue-failed", err
+	}
+	if err := CheckDeliverable(fresh.Dir); err != nil {
+		return rec, "undeliverable", err
+	}
+	rec.Dir, rec.ExpiresAt = fresh.Dir, fresh.ExpiresAt
+	if err := h.Store.Put(sessionID, "", rec); err != nil {
+		return rec, "state-failed", err
+	}
+	return rec, "", nil
 }
 
 // ensureAgent returns the record of the payload's agent, issuing the child
@@ -268,7 +300,7 @@ func (h *ClaudeCode) subagentStart(p Payload) (string, error) {
 // needed only to issue, so a call that carries only an agent_id still finds the
 // directory issued at subagent-start. The same path serves subagent-start and,
 // as a fallback for a spawn whose start event never arrived, pre-tool-use-bash.
-func (h *ClaudeCode) ensureAgent(p Payload) (Record, string, error) {
+func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string, error) {
 	if !safeName.MatchString(p.SessionID) {
 		return Record{}, "skipped", errors.New("no usable session_id")
 	}
@@ -278,7 +310,14 @@ func (h *ClaudeCode) ensureAgent(p Payload) (Record, string, error) {
 	if rec, ok, err := h.Store.Get(p.SessionID, p.AgentID); err != nil {
 		return Record{}, "state-failed", err
 	} else if ok {
-		return rec, "agent-known", nil
+		if !missing(dirUsable(rec.Dir)) {
+			return rec, "agent-known", nil
+		}
+		// The issuer's spawn root was removed under a live agent: the record names
+		// nothing, so drop it and issue the child again.
+		if err := h.Store.Delete(p.SessionID, p.AgentID); err != nil {
+			return Record{}, "state-failed", err
+		}
 	}
 	if !safeName.MatchString(p.AgentType) {
 		return Record{}, "skipped", errors.New("no usable agent_type to issue a child with")
@@ -290,7 +329,7 @@ func (h *ClaudeCode) ensureAgent(p Payload) (Record, string, error) {
 	if !ok {
 		return Record{}, "no-session", errors.New("no session assertion to issue a child from")
 	}
-	issued, decision, err := h.issueChild(p, parent)
+	issued, decision, err := h.issueChild(p, parent, re)
 	if err != nil {
 		return Record{}, decision, err
 	}
@@ -317,12 +356,13 @@ func (h *ClaudeCode) ensureAgent(p Payload) (Record, string, error) {
 
 // issueChild asks for the agent's child assertion from the session's stored one.
 // The issuer keeps its parent tokens in memory, so after it restarts it refuses a
-// session assertion issued by the previous process with parent_unknown. That one
-// refusal is answered with one new session assertion (the same definition, stored
-// as a refresh stores it) and one more attempt; any other refusal, and a second
+// session assertion issued by the previous process with parent_unknown, and a
+// restart that removed its spawn root leaves no assertion file to read. Those two
+// are answered with one new session assertion (the same definition, stored as a
+// refresh stores it) and one more attempt; any other refusal, and a second
 // failure of any kind, is returned as it is. The old directory is left for the
 // issuer's reaper.
-func (h *ClaudeCode) issueChild(p Payload, parent Record) (*identity.Issued, string, error) {
+func (h *ClaudeCode) issueChild(p Payload, parent Record, re *sessionReissue) (*identity.Issued, string, error) {
 	issue := func(dir string) (*identity.Issued, string, error) {
 		token, err := os.ReadFile(filepath.Join(dir, identity.DeliveryFile))
 		if err != nil {
@@ -341,19 +381,13 @@ func (h *ClaudeCode) issueChild(p Payload, parent Record) (*identity.Issued, str
 		return issued, "", nil
 	}
 	ie, ok := identity.IsIssueError(err)
-	if decision != "issue-failed" || !ok || ie.Code != identity.CodeParentUnknown {
+	unknownParent := decision == "issue-failed" && ok && ie.Code == identity.CodeParentUnknown
+	if re.done || !(unknownParent || (decision == "no-session" && missing(err))) {
 		return nil, decision, err
 	}
-	fresh, err := h.requestSession(parent.Definition)
+	parent, decision, err = h.reissueSession(p.SessionID, parent, re)
 	if err != nil {
-		return nil, "reissue-failed", err
-	}
-	if err := CheckDeliverable(fresh.Dir); err != nil {
-		return nil, "undeliverable", err
-	}
-	parent.Dir, parent.ExpiresAt = fresh.Dir, fresh.ExpiresAt
-	if err := h.Store.Put(p.SessionID, "", parent); err != nil {
-		return nil, "state-failed", err
+		return nil, decision, err
 	}
 	return issue(parent.Dir)
 }
@@ -404,9 +438,10 @@ func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision stri
 		return "", "identity-not-needed", nil
 	}
 	var rec Record
+	re := &sessionReissue{}
 	if p.AgentID != "" {
 		var d string
-		rec, d, err = h.ensureAgent(p)
+		rec, d, err = h.ensureAgent(p, re)
 		if err != nil {
 			return "", d, err
 		}
@@ -425,6 +460,12 @@ func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision stri
 			return "", "agentless-type-mismatch", nil
 		}
 		rec = sess
+		if missing(dirUsable(rec.Dir)) {
+			var d string
+			if rec, d, err = h.reissueSession(p.SessionID, sess, re); err != nil {
+				return "", d, err
+			}
+		}
 	}
 	if rec.ExpiresAt <= h.now().Unix() {
 		return "", "expired", nil
