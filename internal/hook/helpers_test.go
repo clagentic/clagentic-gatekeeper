@@ -38,8 +38,18 @@ type fakeIssuer struct {
 	// RefuseChild names agent types issue-child refuses as the issuer does a type
 	// that has no definition.
 	RefuseChild map[string]bool
-	TTL         int64
-	done        chan struct{}
+	// ParentUnknown makes issue-child refuse every parent token with parent_unknown.
+	ParentUnknown bool
+	TTL           int64
+	done          chan struct{}
+}
+
+// restart forgets every token issued so far, as a new serve process does: the
+// session assertions on disk are then unknown to it.
+func (f *fakeIssuer) restart() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokens = map[string]bool{}
 }
 
 // wait holds an answer back for Delay, or until the test is over.
@@ -125,7 +135,7 @@ func (f *fakeIssuer) child(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"definition_unknown","message":"the requested definition is not available"}`))
 		return
 	}
-	if !f.tokens[req.ParentToken] {
+	if f.ParentUnknown || !f.tokens[req.ParentToken] {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"parent_unknown","message":"the parent token was not recognised"}`))
 		return
