@@ -61,6 +61,15 @@ merge:
     - cmd: "/usr/local/bin/gatekeeper version --json"
       description: "Read back the installed gatekeeper binary's source commit and dirty flag. Expected: commit equal to the merged SHA (supplied by the {merged_sha} placeholder in the install step) with commit_source build_flag; commit null or commit_source none means the install did not receive the commit."
       on_failure: warn
+    # Brings the running serve onto the build just installed. Single command, no
+    # shell operators; --binary follows the install step's PREFIX and
+    # --expect-commit takes the {merged_sha} placeholder. Unit and socket use the
+    # subcommand's documented defaults. on_failure is warn for the same reason as
+    # the readback above: the install passed, and the failure line names the
+    # commits or the condition that differed.
+    - cmd: "/usr/local/bin/gatekeeper serve-restart --binary /usr/local/bin/gatekeeper --expect-commit {merged_sha}"
+      description: "Restart the serve systemd unit when it is installed and active (one line and exit 0 when it is not installed or not active; an inactive unit is not started), wait until the socket answers, print the restart-to-ready duration, then read back that the running serve process (/proc/<MainPID>/exe version --json) reports the same commit as the installed binary and the merged commit. A mismatch, MainPID 0 or a socket that does not answer in time prints a failure line and exits non-zero."
+      on_failure: warn
     # Live harness against an isolated serve, without a runtime CLI: self-check
     # (fresh, and stale after one byte of the key set file changes) and an
     # old-kid token after a key rotation. Its output lands in the merge result.
