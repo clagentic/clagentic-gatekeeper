@@ -282,9 +282,16 @@ func TestWrapperReturnsWrappedExitStatus(t *testing.T) {
 
 // --shape keeps only shapes with a matching name prefix, reports a prefix that
 // matches nothing, and each sandbox shape is selectable alone by its own name.
+// The serve-restart shape stops a serve and removes a spawn root, so it is in no
+// default run (the post-merge --no-runtime run included): it is selected only by a
+// prefix that names it.
 func TestShapeSelection(t *testing.T) {
 	e := &Env{}
-	all := append(e.runtimeShapes(), e.sandboxShapes()...)
+	all := append(append(e.hookShapes(), e.runtimeShapes()...), e.sandboxShapes()...)
+	optIn := e.optInShapes()
+	if len(optIn) != 1 || optIn[0].name != restartShapeName {
+		t.Fatalf("opt-in shapes %+v", optIn)
+	}
 	for _, c := range []struct {
 		prefixes  []string
 		want      int
@@ -300,8 +307,14 @@ func TestShapeSelection(t *testing.T) {
 		{[]string{"runtime-claude-code/sandbox-main", "runtime-claude-code/sandbox-worktree"}, 2, 0},
 		{[]string{"runtime-claude-code/sandbx-main"}, 0, 1},
 		{[]string{"runtime-claude-code/sandbox-main", "nope"}, 1, 1},
+		{[]string{"adapter-claude-code/"}, len(e.hookShapes()), 0},
+		{[]string{"runtime-"}, len(e.runtimeShapes()) + len(e.sandboxShapes()), 0},
+		// Only a prefix that reaches the opt-in shape adds it to the default set.
+		{[]string{"hook/serve-restart"}, 1, 0},
+		{[]string{restartShapeName}, 1, 0},
+		{[]string{"hook/serve-restrat"}, 0, 1},
 	} {
-		kept, unmatched := selectShapes(all, c.prefixes)
+		kept, unmatched := selectShapes(candidateShapes(all, optIn, c.prefixes), c.prefixes)
 		if len(kept) != c.want || len(unmatched) != c.unmatched {
 			t.Errorf("%v: kept %d unmatched %v, want %d and %d", c.prefixes, len(kept), unmatched, c.want, c.unmatched)
 		}
@@ -329,41 +342,6 @@ func TestShapeSelection(t *testing.T) {
 		}
 		if code != c.wantCode || ran != c.wantRan || (c.wantCode == ExitFailed && results["shape-filter"].Reason == "") {
 			t.Errorf("%s: exit %d ran %d summary %v\n%s", c.prefix, code, ran, summary, out.String())
-		}
-	}
-}
-
-// The serve-restart shape stops a serve and removes a spawn root, so it is in no
-// default run (the post-merge --no-runtime run included) and is selected only by
-// a --shape prefix that names it.
-func TestOptInShapeIsSelectedOnlyByShape(t *testing.T) {
-	e := &Env{}
-	def := append(e.hookShapes(), e.runtimeShapes()...)
-	optIn := e.optInShapes()
-	if len(optIn) != 1 || optIn[0].name != restartShapeName {
-		t.Fatalf("opt-in shapes %+v", optIn)
-	}
-	for _, c := range []struct {
-		prefixes []string
-		wantOpt  bool
-		wantKept int
-	}{
-		{nil, false, len(def)},
-		{[]string{"adapter-claude-code/"}, false, len(e.hookShapes())},
-		{[]string{"runtime-"}, false, len(e.runtimeShapes())},
-		{[]string{"hook/serve-restart"}, true, 1},
-		{[]string{restartShapeName}, true, 1},
-		{[]string{"hook/serve-restrat"}, false, 0},
-	} {
-		kept, _ := selectShapes(candidateShapes(def, optIn, c.prefixes), c.prefixes)
-		gotOpt := false
-		for _, s := range kept {
-			if s.name == restartShapeName {
-				gotOpt = true
-			}
-		}
-		if gotOpt != c.wantOpt || len(kept) != c.wantKept {
-			t.Errorf("%v: opt-in selected %v (want %v), kept %d (want %d)", c.prefixes, gotOpt, c.wantOpt, len(kept), c.wantKept)
 		}
 	}
 }

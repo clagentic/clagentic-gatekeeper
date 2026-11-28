@@ -126,7 +126,7 @@ func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 			return fmt.Errorf("agent %s claims %+v against session %+v", child.spawn, c, session)
 		}
 	}
-	if !strings.HasPrefix(sessionDir, serve.spawn) {
+	if rel, err := filepath.Rel(serve.spawn, sessionDir); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("the session directory %s is outside the restarted serve's spawn root", sessionDir)
 	}
 	return nil

@@ -274,11 +274,19 @@ type sessionReissue struct{ done bool }
 // Any other way a directory fails dirUsable is not recovered.
 func missing(err error) bool { return errors.Is(err, fs.ErrNotExist) }
 
+// errExpired is what reissueSession returns for a record past its expiry.
+var errExpired = errors.New("the session assertion has expired")
+
 // reissueSession requests a new session assertion from the stored definition and
 // stores it as a refresh stores it. The old directory, if it still exists, is left
-// for the issuer's reaper. It returns the updated record, or the decision and
-// error of the step that failed.
+// for the issuer's reaper. An expired record is never renewed here: the issuer's
+// reaper removes directories by age, so every expired record ends up with a missing
+// one, and renewing on that would defeat expiry. It returns the updated record, or
+// the decision and error of the step that failed ("expired" with errExpired).
 func (h *ClaudeCode) reissueSession(sessionID string, rec Record, re *sessionReissue) (Record, string, error) {
+	if rec.ExpiresAt <= h.now().Unix() {
+		return rec, "expired", errExpired
+	}
 	re.done = true
 	fresh, err := h.requestSession(rec.Definition)
 	if err != nil {
@@ -310,7 +318,9 @@ func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string,
 	if rec, ok, err := h.Store.Get(p.SessionID, p.AgentID); err != nil {
 		return Record{}, "state-failed", err
 	} else if ok {
-		if !missing(dirUsable(rec.Dir)) {
+		// An expired record keeps its outcome (prefix reports it as expired); only a
+		// live one is stale when its directory is gone.
+		if rec.ExpiresAt <= h.now().Unix() || !missing(dirUsable(rec.Dir)) {
 			return rec, "agent-known", nil
 		}
 		// The issuer's spawn root was removed under a live agent: the record names
@@ -462,7 +472,9 @@ func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision stri
 		rec = sess
 		if missing(dirUsable(rec.Dir)) {
 			var d string
-			if rec, d, err = h.reissueSession(p.SessionID, sess, re); err != nil {
+			if rec, d, err = h.reissueSession(p.SessionID, sess, re); errors.Is(err, errExpired) {
+				return "", d, nil
+			} else if err != nil {
 				return "", d, err
 			}
 		}
