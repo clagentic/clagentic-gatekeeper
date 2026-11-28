@@ -400,8 +400,13 @@ roles:
 #   # also never holds a role its parent token lacks.
 #   delegable_roles: [builder, reviewer]
 #   # socket_path, jwks_path and spawn_root must be absolute paths; a relative
-#   # one is refused at load. spawn_root defaults to <socket dir>/spawn.
-#   spawn_root: /run/clagentic-gatekeeper/spawn
+#   # one is refused at load. spawn_root defaults to <socket dir>/spawn. Under the
+#   # shipped unit the socket directory is the RuntimeDirectory, which is removed
+#   # on every stop, so the default spawn root and every delivery directory in it
+#   # are deleted on each restart. Put spawn_root in the unit's StateDirectory
+#   # instead, as below: it survives a restart (the hook also re-issues when a
+#   # directory is missing, but a persistent root avoids the extra round trip).
+#   spawn_root: /var/lib/clagentic-gatekeeper/spawn
 #   # Default and maximum 43200.
 #   session_ttl_seconds: 43200
 #   # Previous signing keys, as public JWKs (kty, crv, x, y, kid, alg; `use: sig`

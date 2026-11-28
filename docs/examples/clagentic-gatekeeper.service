@@ -22,15 +22,19 @@ Group=gatekeeper
 
 # The service manager owns the socket directory. It creates
 # /run/clagentic-gatekeeper before start, owned by User, and removes it, socket
-# and spawn directories included, whenever the unit stops, a restart after a
-# failure included. serve refuses to start over an existing socket and never
+# and any spawn directory under it, whenever the unit stops, a restart after a
+# failure included. Keep identity.spawn_root out of it (see StateDirectory below). serve refuses to start over an existing socket and never
 # unlinks one, so this is what clears a stale socket.
 RuntimeDirectory=clagentic-gatekeeper
 # Not group or other writable: serve refuses a socket directory that is.
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=no
 
-# Where identity.jwks_path points. Created owned by User for the same reason.
+# Where identity.jwks_path points, and where identity.spawn_root belongs
+# (/var/lib/clagentic-gatekeeper/spawn). Created owned by User for the same
+# reason. Unlike RuntimeDirectory it is kept across a stop, so the delivery
+# directories of live sessions survive a restart; under RuntimeDirectory they are
+# deleted with it. serve creates the final spawn_root component itself.
 StateDirectory=clagentic-gatekeeper
 StateDirectoryMode=0755
 
