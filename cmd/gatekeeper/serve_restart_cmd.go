@@ -32,7 +32,8 @@ const (
 type restartHost interface {
 	// UnitState returns the unit's LoadState and ActiveState.
 	UnitState(unit string) (load, active string, err error)
-	Restart(unit string) error
+	// TryRestart restarts the unit only if it is running.
+	TryRestart(unit string) error
 	MainPID(unit string) (int, error)
 	// SocketAnswers returns nil once the issuer answers a request on sock.
 	SocketAnswers(sock string) error
@@ -79,6 +80,10 @@ func runServeRestartWith(args []string, host restartHost, stdout io.Writer) erro
 	}
 
 	load, active, err := host.UnitState(*unit)
+	if errors.Is(err, exec.ErrNotFound) {
+		fmt.Fprintln(stdout, "systemctl: not found; unit not restarted")
+		return nil
+	}
 	if err != nil {
 		fmt.Fprintf(stdout, "unit %s: state unreadable: %v\n", *unit, err)
 		return errServeRestartFailed
@@ -92,9 +97,11 @@ func runServeRestartWith(args []string, host restartHost, stdout io.Writer) erro
 		return nil
 	}
 
-	// Nothing but the restart and the readiness wait runs in this window.
+	// Nothing but the restart and the readiness wait runs in this window. The
+	// restart is a try-restart so a unit that stopped after the check above is
+	// left stopped rather than started.
 	start := host.Now()
-	if err := host.Restart(*unit); err != nil {
+	if err := host.TryRestart(*unit); err != nil {
 		fmt.Fprintf(stdout, "unit %s: restart failed: %v\n", *unit, err)
 		return errServeRestartFailed
 	}
@@ -184,8 +191,8 @@ func (h osRestartHost) UnitState(unit string) (string, string, error) {
 	return got["LoadState"], got["ActiveState"], nil
 }
 
-func (h osRestartHost) Restart(unit string) error {
-	_, err := exec.Command(h.systemctl, "restart", unit).Output()
+func (h osRestartHost) TryRestart(unit string) error {
+	_, err := exec.Command(h.systemctl, "try-restart", unit).Output()
 	return execError(err)
 }
 

@@ -808,7 +808,11 @@ Behaviour:
 - Unit not installed: prints one line and exits 0; nothing is restarted.
 - Unit installed but not active: prints one line and exits 0; the unit is not
   started. The command only ever restarts a unit that is already active.
-- Unit active: restarts it and polls the socket until it answers a request
+- `systemctl` not on the host: prints one line saying so and that the unit was
+  not restarted, and exits 0. systemd is the only mechanism it drives.
+- Unit active: restarts it with `systemctl try-restart`, which restarts only a
+  running unit, so a unit that stopped after the active check is not started
+  again, and polls the socket until it answers a request
   (`Type=simple` has no readiness signal). No other work runs between the
   restart and that wait. It prints the restart-to-ready duration, then reads
   `MainPID` and runs `/proc/<MainPID>/exe version --json`, the exact image the

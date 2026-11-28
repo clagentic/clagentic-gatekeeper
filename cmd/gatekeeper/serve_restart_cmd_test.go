@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 // records the order so a row can assert nothing ran between restart and wait.
 type fakeRestartHost struct {
 	load, active string
+	stateErr     error
 	pid          int
 	socketAfter  int // SocketAnswers fails this many times first; -1 never answers
 	versions     map[string]string
@@ -22,9 +24,12 @@ type fakeRestartHost struct {
 
 func (f *fakeRestartHost) UnitState(string) (string, string, error) {
 	f.calls = append(f.calls, "state")
-	return f.load, f.active, nil
+	return f.load, f.active, f.stateErr
 }
-func (f *fakeRestartHost) Restart(string) error { f.calls = append(f.calls, "restart"); return nil }
+func (f *fakeRestartHost) TryRestart(string) error {
+	f.calls = append(f.calls, "try-restart")
+	return nil
+}
 func (f *fakeRestartHost) MainPID(string) (int, error) {
 	f.calls = append(f.calls, "mainpid")
 	return f.pid, nil
@@ -79,6 +84,12 @@ func TestServeRestart(t *testing.T) {
 			wantCall: "state",
 		},
 		{
+			name:     "systemctl not found",
+			host:     &fakeRestartHost{stateErr: &exec.Error{Name: "systemctl", Err: exec.ErrNotFound}},
+			wantOut:  []string{"systemctl: not found; unit not restarted"},
+			wantCall: "state",
+		},
+		{
 			name:     "installed but inactive",
 			host:     &fakeRestartHost{load: "loaded", active: "inactive"},
 			wantOut:  []string{"not active (inactive); not started"},
@@ -89,7 +100,7 @@ func TestServeRestart(t *testing.T) {
 			host:     running(&fakeRestartHost{socketAfter: 2}, sha, sha),
 			args:     []string{"--expect-commit", sha},
 			wantOut:  []string{"restarted; socket ready in 200ms", "running serve (pid 42) commit " + sha, "expected commit " + sha, "readback: ok"},
-			wantCall: "state restart socket socket socket mainpid version:/proc/42/exe version:" + bin,
+			wantCall: "state try-restart socket socket socket mainpid version:/proc/42/exe version:" + bin,
 		},
 		{
 			name:    "running differs from installed",
@@ -161,9 +172,9 @@ func TestServeRestart(t *testing.T) {
 					t.Errorf("calls = %q, want %q", got, c.wantCall)
 				}
 			}
-			if c.name == "not installed" || c.name == "installed but inactive" {
+			if c.name == "not installed" || c.name == "installed but inactive" || c.name == "systemctl not found" {
 				for _, call := range c.host.calls {
-					if call == "restart" {
+					if call == "try-restart" {
 						t.Errorf("restart was called")
 					}
 				}
