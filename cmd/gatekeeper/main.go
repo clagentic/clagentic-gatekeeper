@@ -82,7 +82,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  issue-child [--socket <path>] [--config <path>] [--parent-token-file <path>] --agent-type <name> --agent-id <id> [--json]")
 	fmt.Fprintln(os.Stderr, "  self-check [--socket <path>] [--config <path>] [--jwks-path <path>]   (socket reachable, key set file identical to the served key set)")
 	fmt.Fprintln(os.Stderr, "  serve-restart --binary <path> [--unit <unit>] [--expect-commit <sha>] [--wait <duration>] [--socket <path>] [--config <path>]   (restart an active serve unit, wait for the socket, read back the running commit)")
-	fmt.Fprintln(os.Stderr, "  hook claude-code<session-start|subagent-start|pre-tool-use-bash|subagent-stop|user-prompt-submit> --socket <path> --state-dir <dir> [--mode warn|enforce]   (reads the hook JSON on stdin)")
+	fmt.Fprintln(os.Stderr, "  hook claude-code <session-start|subagent-start|pre-tool-use-bash|subagent-stop|user-prompt-submit> --socket <path> --state-dir <dir> [--mode warn|enforce]   (reads the hook JSON on stdin)")
 	fmt.Fprintln(os.Stderr, "  hook process --socket <path> [--definition <name>] [--origin <origin>]   (prints "+hookEnvName+"=<dir> for a launcher's child)")
 	fmt.Fprintln(os.Stderr, "  hooks-install --runtime claude-code --settings <path> --socket <path> [--mode warn|enforce] [--remove] [--dry-run]")
 	fmt.Fprintln(os.Stderr, "  render-agent --runtime claude-code [--definitions-dir <dir>] <definition>")

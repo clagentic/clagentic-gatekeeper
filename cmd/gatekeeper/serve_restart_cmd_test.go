@@ -67,6 +67,7 @@ func TestServeRestart(t *testing.T) {
 		name     string
 		host     *fakeRestartHost
 		args     []string
+		noBinary bool
 		wantErr  bool
 		wantOut  []string
 		wantCall string // exact call order, space separated
@@ -122,21 +123,36 @@ func TestServeRestart(t *testing.T) {
 			wantErr: true,
 			wantOut: []string{"no commit cannot be compared"},
 		},
+		{
+			name:     "missing binary",
+			host:     &fakeRestartHost{},
+			noBinary: true,
+			wantErr:  true,
+			wantOut:  []string{"--binary is required"},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.host.now = time.Unix(0, 0)
 			var out bytes.Buffer
-			err := runServeRestartWith(append([]string{"--binary", bin}, c.args...), c.host, &out)
+			args := c.args
+			if !c.noBinary {
+				args = append([]string{"--binary", bin}, c.args...)
+			}
+			err := runServeRestartWith(args, c.host, &out)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err = %v, wantErr %v\n%s", err, c.wantErr, out.String())
 			}
-			if c.wantErr && !errors.Is(err, errServeRestartFailed) {
+			if c.wantErr && !c.noBinary && !errors.Is(err, errServeRestartFailed) {
 				t.Errorf("err = %v, want errServeRestartFailed", err)
 			}
+			text := out.String()
+			if err != nil {
+				text += err.Error()
+			}
 			for _, w := range c.wantOut {
-				if !strings.Contains(out.String(), w) {
-					t.Errorf("output lacks %q:\n%s", w, out.String())
+				if !strings.Contains(text, w) {
+					t.Errorf("output lacks %q:\n%s", w, text)
 				}
 			}
 			if c.wantCall != "" {
@@ -153,12 +169,5 @@ func TestServeRestart(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestServeRestartRequiresBinary(t *testing.T) {
-	var out bytes.Buffer
-	if err := runServeRestartWith(nil, &fakeRestartHost{}, &out); err == nil || !strings.Contains(err.Error(), "--binary is required") {
-		t.Errorf("err = %v", err)
 	}
 }
