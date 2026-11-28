@@ -180,8 +180,14 @@ func bashPayloadJSON(agentID, command string) string {
 // hookArgs is a hook invocation in enforce mode. rest follows the event
 // directly, which is where a composed hook must be named.
 func (e *Env) hookArgs(event, state string, rest ...string) []string {
+	return hookArgsOn(e.Sock, event, state, rest...)
+}
+
+// hookArgsOn is hookArgs against the issuer on sock, for a shape that runs its
+// own serve.
+func hookArgsOn(sock, event, state string, rest ...string) []string {
 	args := append([]string{"hook", "claude-code", event}, rest...)
-	return append(args, "--socket", e.Sock, "--state-dir", state, "--mode", "enforce")
+	return append(args, "--socket", sock, "--state-dir", state, "--mode", "enforce")
 }
 
 // hook runs one hook process with a payload on stdin, directly or under a
@@ -247,6 +253,11 @@ func splitDelivery(command string) (dir, rest string, ok bool) {
 // delivery directory it prefixed, checking that the original text follows byte
 // for byte and that the reply carries no permission decision.
 func (e *Env) bashCall(ctx context.Context, state, agentID, command string) (string, error) {
+	return e.bashCallOn(ctx, e.Sock, state, agentID, command)
+}
+
+// bashCallOn is bashCall against the issuer on sock.
+func (e *Env) bashCallOn(ctx context.Context, sock, state, agentID, command string) (string, error) {
 	payload := map[string]any{
 		"hook_event_name": "PreToolUse", "session_id": "live-s1", "tool_name": "Bash",
 		"tool_input": map[string]any{"command": command},
@@ -255,7 +266,7 @@ func (e *Env) bashCall(ctx context.Context, state, agentID, command string) (str
 		payload["agent_id"], payload["agent_type"] = agentID, defBuilder
 	}
 	raw, _ := json.Marshal(payload)
-	res, err := e.hook(ctx, false, string(raw), e.hookArgs("pre-tool-use-bash", state))
+	res, err := e.hook(ctx, false, string(raw), hookArgsOn(sock, "pre-tool-use-bash", state))
 	if err != nil {
 		return "", err
 	}

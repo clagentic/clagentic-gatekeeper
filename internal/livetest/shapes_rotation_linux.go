@@ -73,11 +73,12 @@ func (e *Env) shapeSelfCheckStale(ctx context.Context) error {
 // rotationServe is one serve of the rotation shape, on its own socket and key
 // set file so the run's shared issuer is never restarted.
 type rotationServe struct {
-	cmd  *exec.Cmd
-	done chan struct{}
-	logs bytes.Buffer
-	sock string
-	jwks string
+	cmd   *exec.Cmd
+	done  chan struct{}
+	logs  bytes.Buffer
+	sock  string
+	jwks  string
+	spawn string
 }
 
 func (r *rotationServe) stop() error {
@@ -102,34 +103,55 @@ func (r *rotationServe) stop() error {
 // startRotationServe writes a config with the given extra identity lines and
 // starts serve on it, waiting until the socket and key set file exist.
 func (e *Env) startRotationServe(ctx context.Context, dir, name, extra string) (*rotationServe, *identity.JWKS, error) {
-	priv, err := newSigningKeyPEM()
+	r, cfgPath, err := e.writeRotationConfig(dir, name, extra)
 	if err != nil {
 		return nil, nil, err
 	}
+	set, err := e.launchRotationServe(ctx, r, cfgPath)
+	return r, set, err
+}
+
+// writeRotationConfig writes the key and config of one isolated serve and
+// returns it unstarted with the path of its config.
+func (e *Env) writeRotationConfig(dir, name, extra string) (*rotationServe, string, error) {
+	priv, err := newSigningKeyPEM()
+	if err != nil {
+		return nil, "", err
+	}
 	keyPath := filepath.Join(dir, name+"-key.pem")
 	if err := writeOwnerOnly(keyPath, priv); err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
-	r := &rotationServe{sock: filepath.Join(dir, "r.sock"), jwks: filepath.Join(dir, name+"-jwks.json")}
+	r := &rotationServe{sock: filepath.Join(dir, "r.sock"), jwks: filepath.Join(dir, name+"-jwks.json"), spawn: filepath.Join(dir, name+"-spawn")}
 	if len(r.sock) >= maxSocketPath {
-		return nil, nil, fmt.Errorf("the socket path is %d bytes, over the %d-byte unix socket limit", len(r.sock), maxSocketPath)
-	}
-	// A stopped serve may leave its socket path behind.
-	if err := os.Remove(r.sock); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return nil, "", fmt.Errorf("the socket path is %d bytes, over the %d-byte unix socket limit", len(r.sock), maxSocketPath)
 	}
 	cfg := fmt.Sprintf("identity:\n  key_path: %q\n  jwks_path: %q\n  definitions_dir: %q\n  spawn_root: %q\n  runtime_roles: [builder, reviewer]\n%s",
-		keyPath, r.jwks, filepath.Join(e.Dir, "defs"), filepath.Join(dir, name+"-spawn"), extra)
+		keyPath, r.jwks, filepath.Join(e.Dir, "defs"), r.spawn, extra)
 	cfgPath := filepath.Join(dir, name+".yaml")
 	if err := writeOwnerOnly(cfgPath, []byte(cfg)); err != nil {
-		return nil, nil, err
+		return nil, "", err
+	}
+	return r, cfgPath, nil
+}
+
+// launchRotationServe starts serve on cfgPath and r's socket, waiting until the
+// socket and key set file exist. It may be called again on the same r after
+// stop, which is how a shape restarts serve on the same config and socket.
+func (e *Env) launchRotationServe(ctx context.Context, r *rotationServe, cfgPath string) (*identity.JWKS, error) {
+	// A stopped serve may leave its socket path and key set file behind; the
+	// readiness check below must see the new process's.
+	for _, stale := range []string{r.sock, r.jwks} {
+		if err := os.Remove(stale); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 	cmd := exec.Command(e.Bin, "serve", "--config", cfgPath, "--socket", r.sock)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = &r.logs
 	cmd.Env = e.baseEnv()
 	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("start the rotation serve: %w", err)
+		return nil, fmt.Errorf("start the rotation serve: %w", err)
 	}
 	r.cmd = cmd
 	r.done = make(chan struct{})
@@ -146,22 +168,22 @@ func (e *Env) startRotationServe(ctx context.Context, dir, name, extra string) (
 		}
 		select {
 		case <-r.done:
-			return nil, nil, fmt.Errorf("the rotation serve exited before it was ready: %.1000s", r.logs.String())
+			return nil, fmt.Errorf("the rotation serve exited before it was ready: %.1000s", r.logs.String())
 		case <-deadline:
 			_ = r.stop()
-			return nil, nil, fmt.Errorf("the rotation serve was not ready in 20s: %.1000s", r.logs.String())
+			return nil, fmt.Errorf("the rotation serve was not ready in 20s: %.1000s", r.logs.String())
 		case <-ctx.Done():
 			_ = r.stop()
-			return nil, nil, ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
 	set, err := readKeySet(r.jwks)
 	if err != nil {
 		_ = r.stop()
-		return nil, nil, err
+		return nil, err
 	}
-	return r, &set, nil
+	return &set, nil
 }
 
 // shapeRotation issues a token under one key, restarts serve with a new current

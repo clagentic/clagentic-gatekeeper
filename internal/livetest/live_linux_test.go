@@ -333,6 +333,41 @@ func TestShapeSelection(t *testing.T) {
 	}
 }
 
+// The serve-restart shape stops a serve and removes a spawn root, so it is in no
+// default run (the post-merge --no-runtime run included) and is selected only by
+// a --shape prefix that names it.
+func TestOptInShapeIsSelectedOnlyByShape(t *testing.T) {
+	e := &Env{}
+	def := append(e.hookShapes(), e.runtimeShapes()...)
+	optIn := e.optInShapes()
+	if len(optIn) != 1 || optIn[0].name != restartShapeName {
+		t.Fatalf("opt-in shapes %+v", optIn)
+	}
+	for _, c := range []struct {
+		prefixes []string
+		wantOpt  bool
+		wantKept int
+	}{
+		{nil, false, len(def)},
+		{[]string{"adapter-claude-code/"}, false, len(e.hookShapes())},
+		{[]string{"runtime-"}, false, len(e.runtimeShapes())},
+		{[]string{"hook/serve-restart"}, true, 1},
+		{[]string{restartShapeName}, true, 1},
+		{[]string{"hook/serve-restrat"}, false, 0},
+	} {
+		kept, _ := selectShapes(candidateShapes(def, optIn, c.prefixes), c.prefixes)
+		gotOpt := false
+		for _, s := range kept {
+			if s.name == restartShapeName {
+				gotOpt = true
+			}
+		}
+		if gotOpt != c.wantOpt || len(kept) != c.wantKept {
+			t.Errorf("%v: opt-in selected %v (want %v), kept %d (want %d)", c.prefixes, gotOpt, c.wantOpt, len(kept), c.wantKept)
+		}
+	}
+}
+
 func TestDeliveredDirsAndDenials(t *testing.T) {
 	e := &Env{Spawn: "/x/spawn"}
 	stream := `{"a":"/x/spawn/abc-1 and /x/spawn/def_2"} {"b":"/x/spawn/abc-1"} /elsewhere/spawn/zzz`
