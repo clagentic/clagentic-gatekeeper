@@ -253,17 +253,21 @@ func splitDelivery(command string) (dir, rest string, ok bool) {
 // delivery directory it prefixed, checking that the original text follows byte
 // for byte and that the reply carries no permission decision.
 func (e *Env) bashCall(ctx context.Context, state, agentID, command string) (string, error) {
-	return e.bashCallOn(ctx, e.Sock, state, agentID, command)
+	return e.bashCallOn(ctx, e.Sock, state, agentID, true, command)
 }
 
-// bashCallOn is bashCall against the issuer on sock.
-func (e *Env) bashCallOn(ctx context.Context, sock, state, agentID, command string) (string, error) {
+// bashCallOn is bashCall against the issuer on sock. withType false sends the
+// agent's call with an agent_id and no agent_type, a shape the runtime supports.
+func (e *Env) bashCallOn(ctx context.Context, sock, state, agentID string, withType bool, command string) (string, error) {
 	payload := map[string]any{
 		"hook_event_name": "PreToolUse", "session_id": "live-s1", "tool_name": "Bash",
 		"tool_input": map[string]any{"command": command},
 	}
 	if agentID != "" {
-		payload["agent_id"], payload["agent_type"] = agentID, defBuilder
+		payload["agent_id"] = agentID
+		if withType {
+			payload["agent_type"] = defBuilder
+		}
 	}
 	raw, _ := json.Marshal(payload)
 	res, err := e.hook(ctx, false, string(raw), hookArgsOn(sock, "pre-tool-use-bash", state))

@@ -698,6 +698,15 @@ func TestChildIssueAfterIssuerRestart(t *testing.T) {
 			}
 		}
 	}
+	forgetType := func(id string) func(t *testing.T, h *harness) {
+		return func(t *testing.T, h *harness) {
+			rec, _, _ := h.hook.Store.Get(testSession, id)
+			rec.AgentType = ""
+			if err := h.hook.Store.Put(testSession, id, rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	both := func(fns ...func(t *testing.T, h *harness)) func(t *testing.T, h *harness) {
 		return func(t *testing.T, h *harness) {
 			for _, fn := range fns {
@@ -709,7 +718,8 @@ func TestChildIssueAfterIssuerRestart(t *testing.T) {
 		name         string
 		restart      bool // the issuer forgets every token issued so far
 		agentFirst   bool // an agent a1 started before the damage
-		damage       func(t *testing.T, h *harness)
+		idOnly       bool // the agent's Bash call carries an agent_id and no agent_type
+		damage      func(t *testing.T, h *harness)
 		setup        func(f *fakeIssuer)
 		event        string // session-bash, agent-bash, new-agent-start, agent-start
 		wantSessions int    // issue-session calls in total, the start's included
@@ -748,6 +758,9 @@ func TestChildIssueAfterIssuerRestart(t *testing.T) {
 		{name: "failing re-issue after a missing dir is not retried", damage: removeDir(""), setup: func(f *fakeIssuer) { f.Fail = true }, event: "session-bash", wantSessions: 2, wantLog: "definition_unknown"},
 		{name: "other child refusal after a missing child dir is not recovered", agentFirst: true, damage: removeDir("a1"), setup: refuse, event: "agent-bash", wantSessions: 1, wantChildren: 2, wantLog: "definition_unknown"},
 
+		{name: "agent_id-only call on a stale child is issued with the stored type", agentFirst: true, idOnly: true, damage: removeDir("a1"), event: "agent-bash", wantSessions: 1, wantChildren: 2, wantChild: true, wantDelivery: true},
+		{name: "agent_id-only call on a stale child with no usable type keeps the record", agentFirst: true, idOnly: true, damage: both(forgetType("a1"), removeDir("a1")), event: "agent-bash", wantSessions: 1, wantChildren: 1, wantChild: true, wantLog: "no such file"},
+
 		{name: "expired session with a missing dir is not renewed", damage: both(expire(""), removeDir("")), event: "session-bash", wantSessions: 1, wantLog: "expired"},
 		{name: "expired child with a missing dir is not dropped or re-issued", agentFirst: true, damage: both(expire("a1"), removeDir("a1")), event: "agent-bash", wantSessions: 1, wantChildren: 1, wantChild: true, wantLog: "expired"},
 		{name: "subagent of an expired session with a missing dir is not issued", damage: both(expire(""), removeDir("")), event: "new-agent-start", wantSessions: 1, wantLog: "expired"},
@@ -781,7 +794,11 @@ func TestChildIssueAfterIssuerRestart(t *testing.T) {
 			case "session-bash":
 				res = h.fire(EventPreToolUseBash, bashPayload("", "", programCommand))
 			case "agent-bash":
-				res = h.fire(EventPreToolUseBash, bashPayload(agent, "example-builder", programCommand))
+				p := bashPayload(agent, "example-builder", programCommand)
+				if tc.idOnly {
+					delete(p, "agent_type")
+				}
+				res = h.fire(EventPreToolUseBash, p)
 			case "new-agent-start", "agent-start":
 				startAgent(t, h, agent, "example-builder")
 			}
@@ -809,6 +826,12 @@ func TestChildIssueAfterIssuerRestart(t *testing.T) {
 				reqs := h.fake.childRequests()
 				if reqs[0].ParentToken == reqs[1].ParentToken || !strings.HasPrefix(reqs[1].ParentToken, "session-token-") {
 					t.Fatalf("second attempt reused the old token: %+v", reqs)
+				}
+			}
+			if tc.idOnly && tc.wantDelivery {
+				reqs := h.fake.childRequests()
+				if last := reqs[len(reqs)-1]; last.AgentType != "example-builder" {
+					t.Fatalf("the child was issued with type %q, want the stored one", last.AgentType)
 				}
 			}
 			if strings.HasSuffix(tc.event, "bash") {

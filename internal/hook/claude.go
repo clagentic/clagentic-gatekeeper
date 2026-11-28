@@ -324,7 +324,16 @@ func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string,
 			return rec, "agent-known", nil
 		}
 		// The issuer's spawn root was removed under a live agent: the record names
-		// nothing, so drop it and issue the child again.
+		// nothing, so drop it and issue the child again. A call that carries only
+		// an agent_id issues with the type the record stored; when neither type is
+		// usable the record is kept, so the call keeps its dir-unusable outcome
+		// and later calls of the agent still find it.
+		if !safeName.MatchString(p.AgentType) {
+			if !safeName.MatchString(rec.AgentType) {
+				return rec, "agent-known", nil
+			}
+			p.AgentType = rec.AgentType
+		}
 		if err := h.Store.Delete(p.SessionID, p.AgentID); err != nil {
 			return Record{}, "state-failed", err
 		}

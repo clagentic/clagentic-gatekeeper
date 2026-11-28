@@ -65,11 +65,11 @@ func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 		return err
 	}
 	const command = "make build"
-	beforeSession, err := e.bashCallOn(ctx, serve.sock, state, "", command)
+	beforeSession, err := e.bashCallOn(ctx, serve.sock, state, "", true, command)
 	if err != nil {
 		return fmt.Errorf("session call before the restart: %w", err)
 	}
-	beforeAgent, err := e.bashCallOn(ctx, serve.sock, state, "live-a1", command)
+	beforeAgent, err := e.bashCallOn(ctx, serve.sock, state, "live-a1", true, command)
 	if err != nil {
 		return fmt.Errorf("agent call before the restart: %w", err)
 	}
@@ -88,7 +88,7 @@ func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 		return fmt.Errorf("restart serve on the same config and socket: %w", err)
 	}
 
-	sessionDir, err := e.bashCallOn(ctx, serve.sock, state, "", command)
+	sessionDir, err := e.bashCallOn(ctx, serve.sock, state, "", true, command)
 	if err != nil {
 		return fmt.Errorf("session call after the restart: %w", err)
 	}
@@ -98,11 +98,13 @@ func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 	if err := event("subagent-start", `{"hook_event_name":"SubagentStart","session_id":"live-s1","agent_id":"live-a2","agent_type":"`+defBuilder+`"}`); err != nil {
 		return fmt.Errorf("new subagent after the restart: %w", err)
 	}
-	newAgentDir, err := e.bashCallOn(ctx, serve.sock, state, "live-a2", command)
+	newAgentDir, err := e.bashCallOn(ctx, serve.sock, state, "live-a2", true, command)
 	if err != nil {
 		return fmt.Errorf("new agent call after the restart: %w", err)
 	}
-	oldAgentDir, err := e.bashCallOn(ctx, serve.sock, state, "live-a1", command)
+	// agent_id only: the runtime's Bash calls of a subagent may carry no agent_type,
+	// so the stale child is issued again with the type its record stored.
+	oldAgentDir, err := e.bashCallOn(ctx, serve.sock, state, "live-a1", false, command)
 	if err != nil {
 		return fmt.Errorf("call of the agent started before the restart: %w", err)
 	}
