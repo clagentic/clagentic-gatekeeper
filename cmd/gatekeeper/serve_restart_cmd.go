@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,8 @@ type restartHost interface {
 	Version(exe string) (buildVersion, error)
 	// ReadProc returns /proc/<pid>/<name> (environ or cmdline), NUL separated.
 	ReadProc(pid int, name string) ([]byte, error)
+	// ProcCwd returns the working directory of pid, where its relative paths resolve.
+	ProcCwd(pid int) (string, error)
 	Now() time.Time
 	Sleep(d time.Duration)
 }
@@ -213,6 +216,16 @@ func reportRunningSpawnRoot(stdout io.Writer, host restartHost, pid int) {
 			}
 		}
 	}
+	if !filepath.IsAbs(cfgPath) {
+		// serve resolved a relative config against its own working directory, not
+		// this process's.
+		cwd, err := host.ProcCwd(pid)
+		if err != nil {
+			unread("cwd of pid %d, needed for the relative config %s: %v", pid, cfgPath, err)
+			return
+		}
+		cfgPath = filepath.Join(cwd, cfgPath)
+	}
 	cfg, err := loadConfig(cfgPath, io.Discard)
 	if err != nil {
 		unread("config %s named by pid %d: %v", cfgPath, pid, err)
@@ -300,6 +313,10 @@ func (osRestartHost) Version(exe string) (buildVersion, error) {
 
 func (osRestartHost) ReadProc(pid int, name string) ([]byte, error) {
 	return os.ReadFile("/proc/" + strconv.Itoa(pid) + "/" + name)
+}
+
+func (osRestartHost) ProcCwd(pid int) (string, error) {
+	return os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
 }
 
 func (osRestartHost) Now() time.Time        { return time.Now() }
