@@ -113,7 +113,8 @@ type IdentityConfig struct {
 	// every role is delegable; an explicit empty list means none is.
 	DelegableRoles []string `yaml:"delegable_roles,omitempty"`
 	// SpawnRoot is the parent of the per-assertion delivery directories.
-	// Defaults to <socket dir>/spawn.
+	// Unset, serve uses $STATE_DIRECTORY/spawn, then <socket dir>/spawn
+	// (identity.ResolveSpawnRoot).
 	SpawnRoot string `yaml:"spawn_root,omitempty" abspath:"true"`
 	// SessionTTLSeconds is the session assertion lifetime, default and
 	// maximum 43200.

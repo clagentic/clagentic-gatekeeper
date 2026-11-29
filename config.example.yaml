@@ -400,8 +400,18 @@ roles:
 #   # also never holds a role its parent token lacks.
 #   delegable_roles: [builder, reviewer]
 #   # socket_path, jwks_path and spawn_root must be absolute paths; a relative
-#   # one is refused at load. spawn_root defaults to <socket dir>/spawn.
-#   spawn_root: /run/clagentic-gatekeeper/spawn
+#   # one is refused at load. Leave spawn_root unset in a service-manager
+#   # deployment. serve resolves the spawn root in this order: identity.spawn_root;
+#   # else the first STATE_DIRECTORY entry (set by a unit's StateDirectory=)
+#   # followed by /spawn; else <socket dir>/spawn. A RuntimeDirectory is removed
+#   # on every stop, so a root inside it loses every delivery directory on each
+#   # restart: serve logs the resolved root and its source at start, and one
+#   # warning when the root is volatile (inside a RUNTIME_DIRECTORY entry or on a
+#   # tmpfs/ramfs). It still starts. Migration: a unit that has StateDirectory=
+#   # and no spawn_root moves to <StateDirectory>/spawn at its next restart; a
+#   # config that sets spawn_root keeps that value. serve-restart prints the root
+#   # the running serve resolved.
+#   # spawn_root: /srv/gatekeeper/spawn
 #   # Default and maximum 43200.
 #   session_ttl_seconds: 43200
 #   # Previous signing keys, as public JWKs (kty, crv, x, y, kid, alg; `use: sig`

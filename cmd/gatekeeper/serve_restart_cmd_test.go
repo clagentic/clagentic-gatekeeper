@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +23,7 @@ type fakeRestartHost struct {
 	calls        []string
 	now          time.Time
 	socketTries  int
+	proc         map[string]string // "<pid>/<name>" to the file's bytes; name cwd is the link target
 }
 
 func (f *fakeRestartHost) UnitState(string) (string, string, error) {
@@ -53,6 +57,19 @@ func (f *fakeRestartHost) Version(exe string) (buildVersion, error) {
 	}
 	return buildVersion{Commit: &c, CommitSource: commitSourceBuildFlag}, nil
 }
+
+// ReadProc and ProcCwd answer from proc and record no call: the call-order rows
+// predate them and must not change.
+func (f *fakeRestartHost) ReadProc(pid int, name string) ([]byte, error) {
+	if v, ok := f.proc[strconv.Itoa(pid)+"/"+name]; ok {
+		return []byte(v), nil
+	}
+	return nil, errors.New("no such file or directory")
+}
+func (f *fakeRestartHost) ProcCwd(pid int) (string, error) {
+	b, err := f.ReadProc(pid, "cwd")
+	return string(b), err
+}
 func (f *fakeRestartHost) Now() time.Time        { return f.now }
 func (f *fakeRestartHost) Sleep(d time.Duration) { f.now = f.now.Add(d) }
 
@@ -68,13 +85,45 @@ func TestServeRestart(t *testing.T) {
 		f.versions = map[string]string{"/proc/42/exe": runCommit, bin: installedCommit}
 		return active(f)
 	}
+	// The running serve's /proc files for the spawn root report: its environ, its
+	// cmdline (the arguments after the executable, serve first), and its cwd.
+	procFiles := func(environ, cwd string, args ...string) func(*testing.T, *fakeRestartHost) {
+		return func(t *testing.T, f *fakeRestartHost) {
+			f.proc = map[string]string{"42/cmdline": strings.Join(append([]string{"/usr/local/bin/gatekeeper", "serve"}, args...), "\x00") + "\x00"}
+			if environ != "" {
+				f.proc["42/environ"] = environ
+			}
+			if cwd != "" {
+				f.proc["42/cwd"] = cwd
+			}
+		}
+	}
+	// withConfig writes a config naming identity lines into a new directory and
+	// scripts the /proc files with extra arguments after --config, where cfgArg
+	// turns the written path into what the cmdline carries.
+	withConfig := func(environ, identityLines string, cfgArg func(dir string) []string, cwdIsDir bool, extra ...string) func(*testing.T, *fakeRestartHost) {
+		return func(t *testing.T, f *fakeRestartHost) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "gk.yaml"), []byte("identity:\n  key_path: /nonexistent/key.pem\n"+identityLines), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cwd := ""
+			if cwdIsDir {
+				cwd = dir
+			}
+			procFiles(environ, cwd, append(cfgArg(dir), extra...)...)(t, f)
+		}
+	}
+	absConfig := func(dir string) []string { return []string{"--config", filepath.Join(dir, "gk.yaml")} }
 	cases := []struct {
 		name     string
 		host     *fakeRestartHost
+		setup    func(t *testing.T, f *fakeRestartHost) // scripts per-row files before the run
 		args     []string
 		noBinary bool
 		wantErr  bool
 		wantOut  []string
+		wantNot  []string
 		wantCall string // exact call order, space separated
 	}{
 		{
@@ -141,10 +190,76 @@ func TestServeRestart(t *testing.T) {
 			wantErr:  true,
 			wantOut:  []string{"--binary is required"},
 		},
+
+		// After the readback the running serve's resolved spawn root is printed,
+		// from its environ and the --config and --socket in its cmdline, through the
+		// resolution serve uses. It never changes the exit status.
+		{
+			name:    "spawn root: STATE_DIRECTORY is the persistent default",
+			host:    running(&fakeRestartHost{}, sha, sha),
+			setup:   withConfig("STATE_DIRECTORY=/var/lib/gk\x00", "", absConfig, false),
+			wantOut: []string{"spawn root: /var/lib/gk/spawn (source: STATE_DIRECTORY); persistent", "readback: ok"},
+			wantNot: []string{"WARNING"},
+		},
+		{
+			name: "spawn root: a configured root wins and --config=value is read",
+			host: running(&fakeRestartHost{}, sha, sha),
+			setup: withConfig("STATE_DIRECTORY=/var/lib/gk\x00", "  spawn_root: /srv/gk/spawn\n",
+				func(dir string) []string { return []string{"--config=" + filepath.Join(dir, "gk.yaml")} }, false),
+			wantOut: []string{"spawn root: /srv/gk/spawn (source: config (identity.spawn_root)); persistent"},
+		},
+		{
+			name:    "spawn root: the default inside the RuntimeDirectory is volatile and warns",
+			host:    running(&fakeRestartHost{}, sha, sha),
+			setup:   withConfig("RUNTIME_DIRECTORY=/run/gk\x00PATH=/bin\x00", "", absConfig, false, "--socket", "/run/gk/identity.sock"),
+			wantOut: []string{"spawn root: /run/gk/spawn (source: socket-dir default); volatile", "spawn root: WARNING:", "RuntimeDirectory", "readback: ok"},
+		},
+		{
+			name:    "spawn root: a volatile root keeps a failing readback's status",
+			host:    running(&fakeRestartHost{}, other, sha),
+			setup:   withConfig("RUNTIME_DIRECTORY=/run/gk\x00", "", absConfig, false, "--socket", "/run/gk/identity.sock"),
+			wantErr: true,
+			wantOut: []string{"readback: failed", "spawn root: WARNING:"},
+		},
+		{
+			name:    "spawn root: a relative --config is read against the serve's cwd",
+			host:    running(&fakeRestartHost{}, sha, sha),
+			setup:   withConfig("STATE_DIRECTORY=/var/lib/gk\x00", "  spawn_root: /srv/rel/spawn\n", func(string) []string { return []string{"--config", "gk.yaml"} }, true),
+			wantOut: []string{"spawn root: /srv/rel/spawn (source: config (identity.spawn_root)); persistent"},
+		},
+		{
+			name:    "spawn root: serve's default config.yaml is read against the serve's cwd",
+			host:    running(&fakeRestartHost{}, sha, sha),
+			setup:   serveWithDefaultConfig,
+			wantOut: []string{"spawn root: /srv/default/spawn (source: config (identity.spawn_root)); persistent"},
+		},
+		{
+			name:    "spawn root: a relative --config with an unreadable cwd is a line, not a failure",
+			host:    running(&fakeRestartHost{}, sha, sha),
+			setup:   procFiles("PATH=/bin\x00", "", "--config", "gk.yaml"),
+			wantOut: []string{"spawn root: not read: cwd of pid 42", "readback: ok"},
+		},
+		{
+			name:    "spawn root: an unreadable environ is a line, not a failure",
+			host:    running(&fakeRestartHost{}, sha, sha),
+			setup:   withConfig("", "", absConfig, false),
+			wantOut: []string{"spawn root: not read: environ of pid 42", "readback: ok"},
+		},
+		{
+			name: "spawn root: an unreadable config is a line, not a failure",
+			host: running(&fakeRestartHost{}, sha, sha),
+			setup: func(t *testing.T, f *fakeRestartHost) {
+				procFiles("PATH=/bin\x00", "", "--config", filepath.Join(t.TempDir(), "absent.yaml"))(t, f)
+			},
+			wantOut: []string{"spawn root: not read: config", "readback: ok"},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.host.now = time.Unix(0, 0)
+			if c.setup != nil {
+				c.setup(t, c.host)
+			}
 			var out bytes.Buffer
 			args := c.args
 			if !c.noBinary {
@@ -166,6 +281,11 @@ func TestServeRestart(t *testing.T) {
 					t.Errorf("output lacks %q:\n%s", w, text)
 				}
 			}
+			for _, w := range c.wantNot {
+				if strings.Contains(text, w) {
+					t.Errorf("output has %q:\n%s", w, text)
+				}
+			}
 			if c.wantCall != "" {
 				got := strings.ReplaceAll(strings.Join(c.host.calls, " "), "version ", "version:")
 				if got != c.wantCall {
@@ -180,5 +300,19 @@ func TestServeRestart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// serveWithDefaultConfig scripts a serve whose cmdline names no --config: it
+// read config.yaml in its own working directory.
+func serveWithDefaultConfig(t *testing.T, f *fakeRestartHost) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("identity:\n  key_path: /nonexistent/key.pem\n  spawn_root: /srv/default/spawn\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.proc = map[string]string{
+		"42/cmdline": "/usr/local/bin/gatekeeper\x00serve\x00",
+		"42/environ": "PATH=/bin\x00",
+		"42/cwd":     dir,
 	}
 }

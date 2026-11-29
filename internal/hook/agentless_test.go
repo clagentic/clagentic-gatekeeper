@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/clagentic/clagentic-gatekeeper/internal/identity"
 )
 
 // The fixtures under testdata/claude-2.1.316 are real hook payloads captured on
@@ -354,13 +356,19 @@ func TestNoIdentityDecisionsAreLoggedInEnforceModeOnly(t *testing.T) {
 	t.Run("dir-unusable", func(t *testing.T) {
 		h := newHarness(t, ModeEnforce)
 		startSession(t, h, "")
-		if err := os.RemoveAll(sessionDir(t, h)); err != nil {
+		// A directory that is missing is re-issued (TestMissingDeliveryDirectoryIsReissued);
+		// one that exists but holds no regular assertion file is still unusable.
+		jwt := filepath.Join(sessionDir(t, h), identity.DeliveryFile)
+		if err := os.Remove(jwt); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(jwt, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if res := h.fire(EventPreToolUseBash, bashPayload("", "", programCommand)); len(res.Stdout) != 0 {
 			t.Fatalf("rewrote: %s", res.Stdout)
 		}
-		if !strings.Contains(h.log(), "pre-tool-use-bash session="+testSession) || !strings.Contains(h.log(), "no such file") {
+		if !strings.Contains(h.log(), "pre-tool-use-bash session="+testSession) || !strings.Contains(h.log(), "not a regular file") {
 			t.Fatalf("dir-unusable not logged: %q", h.log())
 		}
 	})

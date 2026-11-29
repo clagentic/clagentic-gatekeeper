@@ -759,10 +759,31 @@ the 107-byte limit binds, however deep its directory.
 The service manager owns the socket directory, and `serve` never unlinks
 anything in it. With systemd, `RuntimeDirectory=clagentic-gatekeeper` creates
 `/run/clagentic-gatekeeper` owned by the unit's `User=` before each start and
-removes it, with the socket and the `spawn` directory under it, whenever the
-unit stops, including between an automatic restart and the failure before it.
-That is what makes a restart start clean: `serve` refuses to start over a
-leftover socket.
+removes it, with the socket and anything under it, whenever the unit stops,
+including between an automatic restart and the failure before it. That is what
+makes a restart start clean: `serve` refuses to start over a leftover socket.
+
+`serve` resolves the spawn root in this order: `identity.spawn_root`; else the
+first `STATE_DIRECTORY` entry (systemd sets it from `StateDirectory=`, as an
+absolute path) followed by `/spawn`; else `<socket dir>/spawn`. Leave
+`identity.spawn_root` unset under the example unit: its `StateDirectory=` then
+holds the spawn root, which survives a restart. A socket directory that is a
+RuntimeDirectory is removed on every stop, so a spawn root inside it loses every
+session and child delivery directory on each restart. `serve` logs the resolved
+root and its source at start, and one warning when the root is volatile (inside a
+`RUNTIME_DIRECTORY` entry, or on a tmpfs or ramfs by `statfs`). It still starts.
+
+Migration: a unit that already has `StateDirectory=` and a config with no
+`identity.spawn_root` moves to `<StateDirectory>/spawn` at its next restart,
+which empties the old root once; a config that sets `identity.spawn_root` keeps
+its value. The hook also handles a missing directory: a missing session
+directory is answered with one new session assertion (the same definition), and
+a stale child record is dropped and the child issued again, at most one session
+re-issue per hook event, so live sessions recover on their next call.
+`serve-restart` prints the spawn root the running serve resolved, its source and
+whether it is volatile, read from that process's environment and command line.
+`serve` creates the final component of the spawn root when it is missing and
+applies the trust-root checks below to it.
 
 [`docs/examples/clagentic-gatekeeper.service`](examples/clagentic-gatekeeper.service)
 is a complete unit. The settings that carry the contract:
@@ -770,9 +791,9 @@ is a complete unit. The settings that carry the contract:
 | Setting | Why |
 |---------|-----|
 | `User=` / `Group=` | The serving uid. `serve` answers that uid and no other, so it is the uid your agents run as. |
-| `RuntimeDirectory=clagentic-gatekeeper`, `RuntimeDirectoryPreserve=no` | The socket directory, created before start and removed on every stop. The default `identity.socket_path` and `identity.spawn_root` sit in it. |
+| `RuntimeDirectory=clagentic-gatekeeper`, `RuntimeDirectoryPreserve=no` | The socket directory, created before start and removed on every stop. The default `identity.socket_path` sits in it. Nothing that must survive a restart belongs here, so the spawn root does not (next row). |
 | `RuntimeDirectoryMode=0755` | `serve` refuses a socket directory that is writable by group or other. |
-| `StateDirectory=clagentic-gatekeeper` | A directory for `identity.jwks_path`, owned by the serving uid. |
+| `StateDirectory=clagentic-gatekeeper` | A directory for `identity.jwks_path` and the default spawn root (`$STATE_DIRECTORY/spawn`, with `identity.spawn_root` unset), owned by the serving uid and kept across a stop. |
 | `SyslogIdentifier=clagentic-gatekeeper` | The product's log identifier. |
 
 Other service managers need the same two things: the socket directory exists,

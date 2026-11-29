@@ -282,9 +282,19 @@ func TestWrapperReturnsWrappedExitStatus(t *testing.T) {
 
 // --shape keeps only shapes with a matching name prefix, reports a prefix that
 // matches nothing, and each sandbox shape is selectable alone by its own name.
+// The serve-restart shape starts only its own isolated serve, so it is in the
+// default set, which is also what --no-runtime runs (it skips only the runtime
+// shapes): the post-merge live-test step runs it.
 func TestShapeSelection(t *testing.T) {
 	e := &Env{}
-	all := append(e.runtimeShapes(), e.sandboxShapes()...)
+	all := append(append(e.hookShapes(), e.runtimeShapes()...), e.sandboxShapes()...)
+	inDefault := false
+	for _, s := range all {
+		inDefault = inDefault || s.name == restartShapeName
+	}
+	if !inDefault || strings.HasPrefix(restartShapeName, runtimePrefix) {
+		t.Fatalf("%s must be in the default set and not a runtime shape, which --no-runtime skips", restartShapeName)
+	}
 	for _, c := range []struct {
 		prefixes  []string
 		want      int
@@ -300,6 +310,11 @@ func TestShapeSelection(t *testing.T) {
 		{[]string{"runtime-claude-code/sandbox-main", "runtime-claude-code/sandbox-worktree"}, 2, 0},
 		{[]string{"runtime-claude-code/sandbx-main"}, 0, 1},
 		{[]string{"runtime-claude-code/sandbox-main", "nope"}, 1, 1},
+		{[]string{"adapter-claude-code/"}, len(e.hookShapes()) - 1, 0},
+		{[]string{"runtime-"}, len(e.runtimeShapes()) + len(e.sandboxShapes()), 0},
+		{[]string{"hook/serve-restart"}, 1, 0},
+		{[]string{restartShapeName}, 1, 0},
+		{[]string{"hook/serve-restrat"}, 0, 1},
 	} {
 		kept, unmatched := selectShapes(all, c.prefixes)
 		if len(kept) != c.want || len(unmatched) != c.unmatched {

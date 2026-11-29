@@ -38,6 +38,10 @@ type Issuer struct {
 	// a non-nil slice, even an empty one, restricts children to its members.
 	DelegableRoles []string
 	SessionTTL     time.Duration
+
+	// SpawnRoot is the resolved spawn root and SpawnRootSource where it came from
+	// (ResolveSpawnRoot); set by NewIssuer, for the startup line.
+	SpawnRoot, SpawnRootSource string
 }
 
 // Close releases the directory handles the issuer holds.
