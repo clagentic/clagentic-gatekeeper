@@ -315,6 +315,7 @@ func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string,
 	if !safeName.MatchString(p.AgentID) {
 		return Record{}, "skipped", errors.New("no usable agent_id")
 	}
+	var stale *Record
 	if rec, ok, err := h.Store.Get(p.SessionID, p.AgentID); err != nil {
 		return Record{}, "state-failed", err
 	} else if ok {
@@ -324,19 +325,18 @@ func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string,
 			return rec, "agent-known", nil
 		}
 		// The issuer's spawn root was removed under a live agent: the record names
-		// nothing, so drop it and issue the child again. A call that carries only
-		// an agent_id issues with the type the record stored; when neither type is
-		// usable the record is kept, so the call keeps its dir-unusable outcome
-		// and later calls of the agent still find it.
+		// nothing, so the child is issued again. A call that carries only an
+		// agent_id issues with the type the record stored; when neither type is
+		// usable the record is kept, so the call keeps its dir-unusable outcome.
+		// The stale record stays in place until the replacement is issued, so a
+		// failed re-issue loses nothing, the stored type included.
 		if !safeName.MatchString(p.AgentType) {
 			if !safeName.MatchString(rec.AgentType) {
 				return rec, "agent-known", nil
 			}
 			p.AgentType = rec.AgentType
 		}
-		if err := h.Store.Delete(p.SessionID, p.AgentID); err != nil {
-			return Record{}, "state-failed", err
-		}
+		stale = &rec
 	}
 	if !safeName.MatchString(p.AgentType) {
 		return Record{}, "skipped", errors.New("no usable agent_type to issue a child with")
@@ -356,6 +356,18 @@ func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string,
 		return Record{}, "undeliverable", err
 	}
 	rec := Record{Dir: issued.Dir, ExpiresAt: issued.ExpiresAt, AgentType: p.AgentType}
+	if stale != nil {
+		// Replace only the record this call found stale: a concurrent hook may have
+		// replaced it already, and its record is not ours to delete.
+		cur, ok, err := h.Store.Get(p.SessionID, p.AgentID)
+		if err == nil && ok && cur.Dir == stale.Dir {
+			err = h.Store.Delete(p.SessionID, p.AgentID)
+		}
+		if err != nil {
+			_ = RemoveDelivery(issued.Dir)
+			return Record{}, "state-failed", err
+		}
+	}
 	won, err := h.Store.PutNew(p.SessionID, p.AgentID, rec)
 	if err != nil {
 		_ = RemoveDelivery(issued.Dir)
