@@ -99,11 +99,18 @@ func serveCtx(ctx context.Context, args []string, stderr io.Writer) error {
 		SessionTTL:  time.Duration(ic.SessionTTLSeconds) * time.Second,
 		HelperExe:   strings.TrimSuffix(self, " (deleted)"),
 		RetiredKeys: retiredJWKs(ic.RetiredKeys),
+		Getenv:      os.Getenv,
 	})
 	if err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}
 	defer issuer.Close()
+	logf("identity: spawn root %s (source: %s)", issuer.SpawnRoot, issuer.SpawnRootSource)
+	if volatile, why := identity.SpawnRootVolatile(issuer.SpawnRoot, os.Getenv); volatile {
+		// A warning, never a refusal: a volatile root is a working deployment whose
+		// live sessions re-issue after each restart.
+		logf("identity: WARNING: spawn root %s (source: %s) is volatile: %s; delivery directories are lost whenever it is emptied. Set identity.spawn_root to a persistent directory, or give the unit StateDirectory= and leave identity.spawn_root unset", issuer.SpawnRoot, issuer.SpawnRootSource, why)
+	}
 	// Nothing is published until this process owns the socket: a second serve
 	// that Listen refuses must not overwrite the key set the live one published.
 	l, err := identity.ListenLogged(sock, mode, logf)

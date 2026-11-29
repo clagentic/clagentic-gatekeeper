@@ -29,6 +29,9 @@ type Settings struct {
 	// RetiredKeys are previous signing keys published beside the current one;
 	// see LoadKeyringRetired.
 	RetiredKeys []JWK
+	// Getenv reads the service manager's STATE_DIRECTORY for the spawn root
+	// default; nil reads the process environment. A test sets it.
+	Getenv func(string) string
 }
 
 // NewIssuer validates s, verifies every trust root it names (signing key,
@@ -62,10 +65,7 @@ func NewIssuer(s Settings) (*Issuer, error) {
 			}
 		}
 	}
-	root := s.SpawnRoot
-	if root == "" {
-		root = filepath.Join(filepath.Dir(s.SocketPath), "spawn")
-	}
+	root, rootSource := ResolveSpawnRoot(s.SpawnRoot, s.SocketPath, s.Getenv)
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf("identity.spawn_root %q must be absolute", root)
 	}
@@ -106,6 +106,7 @@ func NewIssuer(s Settings) (*Issuer, error) {
 		Registry: NewRegistry(), Proc: ReadProc, Now: time.Now,
 		RuntimeRoles:   s.RuntimeRoles,
 		DelegableRoles: s.DelegableRoles, SessionTTL: ttl, HelperExe: s.HelperExe,
+		SpawnRoot: filepath.Clean(root), SpawnRootSource: rootSource,
 	}, nil
 }
 

@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +23,7 @@ type fakeRestartHost struct {
 	calls        []string
 	now          time.Time
 	socketTries  int
+	proc         map[string]string // "<pid>/<name>" to the file's bytes
 }
 
 func (f *fakeRestartHost) UnitState(string) (string, string, error) {
@@ -52,6 +56,15 @@ func (f *fakeRestartHost) Version(exe string) (buildVersion, error) {
 		return buildVersion{CommitSource: commitSourceNone}, nil
 	}
 	return buildVersion{Commit: &c, CommitSource: commitSourceBuildFlag}, nil
+}
+
+// ReadProc answers from proc, keyed "<pid>/<name>", and records no call: the
+// call-order rows predate it and must not change.
+func (f *fakeRestartHost) ReadProc(pid int, name string) ([]byte, error) {
+	if v, ok := f.proc[strconv.Itoa(pid)+"/"+name]; ok {
+		return []byte(v), nil
+	}
+	return nil, errors.New("no such file or directory")
 }
 func (f *fakeRestartHost) Now() time.Time        { return f.now }
 func (f *fakeRestartHost) Sleep(d time.Duration) { f.now = f.now.Add(d) }
@@ -177,6 +190,82 @@ func TestServeRestart(t *testing.T) {
 					if call == "try-restart" {
 						t.Errorf("restart was called")
 					}
+				}
+			}
+		})
+	}
+}
+
+// After the readback serve-restart prints the spawn root the running serve
+// resolved, from that process's environ and the --config and --socket in its
+// cmdline, through the same resolution serve uses. It never changes the exit
+// status.
+func TestServeRestartReportsTheRunningSpawnRoot(t *testing.T) {
+	const bin, sha = "/opt/test/gatekeeper", "aaaaaaaa"
+	cfgWith := func(t *testing.T, identityLines string) string {
+		p := filepath.Join(t.TempDir(), "gk.yaml")
+		if err := os.WriteFile(p, []byte("identity:\n  key_path: /nonexistent/key.pem\n"+identityLines), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cmdline := func(args ...string) string { return strings.Join(append([]string{"/usr/local/bin/gatekeeper", "serve"}, args...), "\x00") + "\x00" }
+	for _, tc := range []struct {
+		name       string
+		environ    string // "" leaves environ unreadable
+		cmdline    func(t *testing.T) string
+		commit     string // the running serve's commit; != sha makes the readback fail
+		want       []string
+		notWant    []string
+		wantFailed bool
+	}{
+		{name: "STATE_DIRECTORY is the persistent default", environ: "STATE_DIRECTORY=/var/lib/gk\x00",
+			cmdline: func(t *testing.T) string { return cmdline("--config", cfgWith(t, "")) },
+			want:    []string{"spawn root: /var/lib/gk/spawn (source: STATE_DIRECTORY); persistent"}, notWant: []string{"WARNING"}},
+		{name: "configured root wins", environ: "STATE_DIRECTORY=/var/lib/gk\x00",
+			cmdline: func(t *testing.T) string { return cmdline("--config=" + cfgWith(t, "  spawn_root: /srv/gk/spawn\n")) },
+			want:    []string{"spawn root: /srv/gk/spawn (source: config (identity.spawn_root)); persistent"}},
+		{name: "default root inside the RuntimeDirectory is volatile and warns",
+			environ: "RUNTIME_DIRECTORY=/run/gk\x00PATH=/bin\x00",
+			cmdline: func(t *testing.T) string { return cmdline("--config", cfgWith(t, ""), "--socket", "/run/gk/identity.sock") },
+			want:    []string{"spawn root: /run/gk/spawn (source: socket-dir default); volatile", "spawn root: WARNING:", "RuntimeDirectory"}},
+		{name: "a volatile root does not change a failing readback's status",
+			environ: "RUNTIME_DIRECTORY=/run/gk\x00", commit: "bbbbbbbb", wantFailed: true,
+			cmdline: func(t *testing.T) string { return cmdline("--config", cfgWith(t, ""), "--socket", "/run/gk/identity.sock") },
+			want:    []string{"readback: failed", "spawn root: WARNING:"}},
+		{name: "unreadable environ is a line and not a failure", environ: "",
+			cmdline: func(t *testing.T) string { return cmdline("--config", cfgWith(t, "")) },
+			want:    []string{"spawn root: not read: environ of pid 42", "readback: ok"}},
+		{name: "unreadable config is a line and not a failure", environ: "PATH=/bin\x00",
+			cmdline: func(t *testing.T) string { return cmdline("--config", filepath.Join(t.TempDir(), "absent.yaml")) },
+			want:    []string{"spawn root: not read: config", "readback: ok"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commit := tc.commit
+			if commit == "" {
+				commit = sha
+			}
+			host := &fakeRestartHost{
+				load: "loaded", active: "active", pid: 42, now: time.Unix(0, 0),
+				versions: map[string]string{"/proc/42/exe": commit, bin: sha},
+				proc:     map[string]string{"42/cmdline": tc.cmdline(t)},
+			}
+			if tc.environ != "" {
+				host.proc["42/environ"] = tc.environ
+			}
+			var out bytes.Buffer
+			err := runServeRestartWith([]string{"--binary", bin}, host, &out)
+			if (err != nil) != tc.wantFailed || (err != nil && !errors.Is(err, errServeRestartFailed)) {
+				t.Fatalf("err = %v, wantFailed %v\n%s", err, tc.wantFailed, out.String())
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("output lacks %q:\n%s", w, out.String())
+				}
+			}
+			for _, w := range tc.notWant {
+				if strings.Contains(out.String(), w) {
+					t.Errorf("output has %q:\n%s", w, out.String())
 				}
 			}
 		})

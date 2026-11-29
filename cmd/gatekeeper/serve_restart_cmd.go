@@ -24,6 +24,9 @@ const (
 	defaultServeUnit        = "clagentic-gatekeeper.service"
 	defaultServeRestartWait = 30 * time.Second
 	serveRestartPoll        = 100 * time.Millisecond
+	// serveDefaultConfigPath is what serve reads when its command line names no
+	// --config.
+	serveDefaultConfigPath = "config.yaml"
 )
 
 // restartHost is the boundary serve-restart crosses: the service manager, the
@@ -39,6 +42,8 @@ type restartHost interface {
 	SocketAnswers(sock string) error
 	// Version runs `<exe> version --json` and returns what it reports.
 	Version(exe string) (buildVersion, error)
+	// ReadProc returns /proc/<pid>/<name> (environ or cmdline), NUL separated.
+	ReadProc(pid int, name string) ([]byte, error)
 	Now() time.Time
 	Sleep(d time.Duration)
 }
@@ -147,6 +152,7 @@ func runServeRestartWith(args []string, host restartHost, stdout io.Writer) erro
 	}
 	fmt.Fprintln(stdout)
 
+	failed := true
 	switch {
 	case running.Commit == nil || installed.Commit == nil:
 		fmt.Fprintln(stdout, "readback: failed: a build with no commit cannot be compared; rebuild with COMMIT set")
@@ -156,9 +162,78 @@ func runServeRestartWith(args []string, host restartHost, stdout io.Writer) erro
 		fmt.Fprintf(stdout, "readback: failed: running commit %s differs from expected commit %s\n", runCommit, *expect)
 	default:
 		fmt.Fprintln(stdout, "readback: ok")
-		return nil
+		failed = false
 	}
-	return errServeRestartFailed
+	// Informational only: whatever it finds, the exit status is the readback's.
+	reportRunningSpawnRoot(stdout, host, pid)
+	if failed {
+		return errServeRestartFailed
+	}
+	return nil
+}
+
+// reportRunningSpawnRoot prints the spawn root the running serve resolved, its
+// source and whether it is volatile, from that process's own environment and
+// command line through the same resolution serve uses. A volatile root also gets
+// a warning line. It never changes the exit status.
+func reportRunningSpawnRoot(stdout io.Writer, host restartHost, pid int) {
+	unread := func(format string, a ...any) {
+		fmt.Fprintf(stdout, "spawn root: not read: "+format+"\n", a...)
+	}
+	environ, err := host.ReadProc(pid, "environ")
+	if err != nil {
+		unread("environ of pid %d: %v", pid, err)
+		return
+	}
+	cmdline, err := host.ReadProc(pid, "cmdline")
+	if err != nil {
+		unread("cmdline of pid %d: %v", pid, err)
+		return
+	}
+	env := map[string]string{}
+	for _, kv := range strings.Split(string(environ), "\x00") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	args := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+	cfgPath, socket := serveDefaultConfigPath, ""
+	for i := 0; i < len(args); i++ {
+		for _, f := range []struct {
+			names []string
+			dst   *string
+		}{{[]string{"--config", "-config"}, &cfgPath}, {[]string{"--socket", "-socket"}, &socket}} {
+			for _, n := range f.names {
+				if args[i] == n && i+1 < len(args) {
+					*f.dst = args[i+1]
+					i++
+				} else if v, ok := strings.CutPrefix(args[i], n+"="); ok {
+					*f.dst = v
+				}
+			}
+		}
+	}
+	cfg, err := loadConfig(cfgPath, io.Discard)
+	if err != nil {
+		unread("config %s named by pid %d: %v", cfgPath, pid, err)
+		return
+	}
+	sock, err := pickSocket(socket, cfg, identity.DefaultSocketPath)
+	if err != nil {
+		unread("socket of pid %d: %v", pid, err)
+		return
+	}
+	getenv := func(k string) string { return env[k] }
+	root, source := identity.ResolveSpawnRoot(cfg.Identity.SpawnRoot, sock, getenv)
+	volatile, why := identity.SpawnRootVolatile(root, getenv)
+	state := "persistent"
+	if volatile {
+		state = "volatile"
+	}
+	fmt.Fprintf(stdout, "spawn root: %s (source: %s); %s\n", root, source, state)
+	if volatile {
+		fmt.Fprintf(stdout, "spawn root: WARNING: %s; every restart removes its delivery directories. Set identity.spawn_root to a persistent directory, or give the unit StateDirectory= and leave it unset\n", why)
+	}
 }
 
 func commitOrUnknown(v buildVersion) string {
@@ -221,6 +296,10 @@ func (osRestartHost) Version(exe string) (buildVersion, error) {
 		return v, fmt.Errorf("version --json output is not JSON: %w", err)
 	}
 	return v, nil
+}
+
+func (osRestartHost) ReadProc(pid int, name string) ([]byte, error) {
+	return os.ReadFile("/proc/" + strconv.Itoa(pid) + "/" + name)
 }
 
 func (osRestartHost) Now() time.Time        { return time.Now() }
