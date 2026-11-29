@@ -282,15 +282,18 @@ func TestWrapperReturnsWrappedExitStatus(t *testing.T) {
 
 // --shape keeps only shapes with a matching name prefix, reports a prefix that
 // matches nothing, and each sandbox shape is selectable alone by its own name.
-// The serve-restart shape stops a serve and removes a spawn root, so it is in no
-// default run (the post-merge --no-runtime run included): it is selected only by a
-// prefix that names it.
+// The serve-restart shape starts only its own isolated serve, so it is in the
+// default set, which is also what --no-runtime runs (it skips only the runtime
+// shapes): the post-merge live-test step runs it.
 func TestShapeSelection(t *testing.T) {
 	e := &Env{}
 	all := append(append(e.hookShapes(), e.runtimeShapes()...), e.sandboxShapes()...)
-	optIn := e.optInShapes()
-	if len(optIn) != 1 || optIn[0].name != restartShapeName {
-		t.Fatalf("opt-in shapes %+v", optIn)
+	inDefault := false
+	for _, s := range all {
+		inDefault = inDefault || s.name == restartShapeName
+	}
+	if !inDefault || strings.HasPrefix(restartShapeName, runtimePrefix) {
+		t.Fatalf("%s must be in the default set and not a runtime shape, which --no-runtime skips", restartShapeName)
 	}
 	for _, c := range []struct {
 		prefixes  []string
@@ -307,14 +310,13 @@ func TestShapeSelection(t *testing.T) {
 		{[]string{"runtime-claude-code/sandbox-main", "runtime-claude-code/sandbox-worktree"}, 2, 0},
 		{[]string{"runtime-claude-code/sandbx-main"}, 0, 1},
 		{[]string{"runtime-claude-code/sandbox-main", "nope"}, 1, 1},
-		{[]string{"adapter-claude-code/"}, len(e.hookShapes()), 0},
+		{[]string{"adapter-claude-code/"}, len(e.hookShapes()) - 1, 0},
 		{[]string{"runtime-"}, len(e.runtimeShapes()) + len(e.sandboxShapes()), 0},
-		// Only a prefix that reaches the opt-in shape adds it to the default set.
 		{[]string{"hook/serve-restart"}, 1, 0},
 		{[]string{restartShapeName}, 1, 0},
 		{[]string{"hook/serve-restrat"}, 0, 1},
 	} {
-		kept, unmatched := selectShapes(candidateShapes(all, optIn, c.prefixes), c.prefixes)
+		kept, unmatched := selectShapes(all, c.prefixes)
 		if len(kept) != c.want || len(unmatched) != c.unmatched {
 			t.Errorf("%v: kept %d unmatched %v, want %d and %d", c.prefixes, len(kept), unmatched, c.want, c.unmatched)
 		}

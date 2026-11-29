@@ -13,25 +13,10 @@ import (
 	"github.com/clagentic/clagentic-gatekeeper/internal/identity"
 )
 
-// restartShapeName is the one opt-in shape. It is not in the default set and so
-// not in a --no-runtime run: it runs only when --shape names it, because it
-// stops a serve and removes a spawn root, which the post-merge run must not do.
+// restartShapeName is in the default and --no-runtime sets. It starts only its
+// own isolated serve (own socket, config and spawn root) and never touches the
+// run's shared issuer or a host's.
 const restartShapeName = "hook/serve-restart-spawn-root-removed-reissues"
-
-// optInShapes are the shapes a run includes only when --shape is given.
-func (e *Env) optInShapes() []shape {
-	return []shape{{restartShapeName, e.shapeRestartSpawnRootRemoved}}
-}
-
-// candidateShapes is every shape a --shape selection may pick from: the default
-// set, plus the opt-in shapes when at least one prefix is given. With no prefix
-// the run is the default set alone.
-func candidateShapes(def, optIn []shape, prefixes []string) []shape {
-	if len(prefixes) == 0 {
-		return def
-	}
-	return append(append([]shape(nil), def...), optIn...)
-}
 
 // shapeRestartSpawnRootRemoved drives the real hook binary against its own serve
 // across a restart that removes the spawn root, as a unit with

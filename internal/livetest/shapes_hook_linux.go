@@ -19,6 +19,7 @@ func (e *Env) hookShapes() []shape {
 		{"adapter-claude-code/compose-synthetic-upstream", e.shapeHookCompose},
 		{"adapter-claude-code/read-only-commands-not-rewritten-mixed-still-delivered", e.shapeHookReadOnly},
 		{"adapter-claude-code/allow-rewritten-setting", e.shapeHookAllowRewritten},
+		{restartShapeName, e.shapeRestartSpawnRootRemoved},
 	}
 }
 

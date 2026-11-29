@@ -44,7 +44,7 @@ func Run(ctx context.Context, opts Options, out io.Writer) int {
 	all = append(all, env.runtimeShapes()...)
 	all = append(all, env.runtimeMintShapes()...)
 	all = append(all, env.sandboxShapes()...)
-	all, unmatched := selectShapes(candidateShapes(all, env.optInShapes(), opts.Shapes), opts.Shapes)
+	all, unmatched := selectShapes(all, opts.Shapes)
 	for _, p := range unmatched {
 		rep.Add(Result{Shape: "shape-filter", Status: Fail, Reason: fmt.Sprintf("--shape %q matches no shape", p)})
 	}
