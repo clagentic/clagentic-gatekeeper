@@ -83,4 +83,10 @@ func TestHumanStillRefusedWithDrivenAvailable(t *testing.T) {
 	if !ok || ie.Code != CodeBadRequest {
 		t.Fatalf("unknown origin got %v", err)
 	}
+	// The wire Message is deliberately generic; the refusal text that names the
+	// allowed origins is the internal cause, reachable in-process through Unwrap.
+	cause := ie.Unwrap()
+	if cause == nil || !strings.Contains(cause.Error(), "driven") || !strings.Contains(cause.Error(), "interactive") {
+		t.Fatalf("unknown origin cause %v does not name driven and the rejected value", cause)
+	}
 }
