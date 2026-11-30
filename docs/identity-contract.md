@@ -1,10 +1,11 @@
 # Clagentic Identity Assertion contract
 
-Contract version: **2.1.0** (assertion version claim `cia` = `1` or `2`).
+Contract version: **2.3.0** (assertion version claim `cia` = `1` or `2`).
 Major 2 adds one `origin` value, `driven` (section 3.3), and ships alongside
 major 1: both verify, every major 1 assertion and vector stays valid, and the
 version policy is in section 11. Version 2.1.0 adds an optional, informational
-delivery signal that says why no identity was delivered (section 6.1).
+delivery signal that says why no identity was delivered (section 6.1). Version
+2.3.0 adds the optional vector manifest field `verifier_majors` (section 10).
 
 This document is normative. It defines one artifact, the **Identity
 Assertion**: a signed statement of which actor is acting, on whose behalf,
@@ -440,6 +441,16 @@ majors it implements. The vectors are signed with throwaway keys; the
 private halves are never published, only the public JWKS the vectors verify
 against.
 
+A vector whose expected outcome depends on the verifier's major carries the
+optional manifest field `verifier_majors`, a list of contract majors. A
+verifier applies the vector's `expect` only when the highest major it
+implements is in the list, and skips the vector otherwise; a vector without
+the field applies to every verifier that runs the set. The field is the only
+thing a consumer selects expectations by: it never special-cases a vector by
+id. A consumer that does not know the field reads the major 1 expectation of
+each vector, which is correct for a major 1 verifier. A major 2 verifier MUST
+honor the field.
+
 Consumers SHOULD vendor the vector set pinned to a contract version and run it
 in their own tests.
 
@@ -460,10 +471,11 @@ in their own tests.
 - Major 2 ships alongside major 1, never as a replacement. A verifier that
   implements major 2 MUST also accept major 1. The `vectors/v1/` set is
   unchanged and stays the test of a major 1 verifier; `vectors/v2/` is a
-  supplement that a major 2 verifier runs in addition. One v1 vector,
-  `contract-version-unsupported`, carries `cia` 2 and is unsupported to a
-  major 1 verifier only: a major 2 verifier reads that token as valid, and the
-  v2 set has an equivalent vector with `cia` 3.
+  supplement that a major 2 verifier runs in addition. One v1 vector carries
+  `cia` 2 and is unsupported to a major 1 verifier only: it is marked
+  `verifier_majors: [1]`, so a major 2 verifier skips it by the field and reads
+  that token as valid. The v2 set has an equivalent vector with `cia` 3, marked
+  `verifier_majors: [1, 2]`.
 - Schema `$id` follows the same rule: `identity-assertion/1.json` stays the
   major 1 schema as published and `identity-assertion/2.json` is the major 2
   schema (section 3). A consumer pinned to a `$id` never sees content of
@@ -476,6 +488,10 @@ in their own tests.
   codes form a closed set; adding a code later is a MINOR change, and a
   consumer treats a code it does not know as plain absent. The signal is
   independent of `cia`: a major 1 verifier MAY implement it too.
+- Contract 2.3.0 is a MINOR change: the optional vector manifest field
+  `verifier_majors` (section 10) is additive. It changes no claim, `cia`,
+  failure code, token, key or schema `$id`, and a consumer that ignores it
+  stays correct for a major 1 verifier.
 
 ## 12. Security considerations
 
