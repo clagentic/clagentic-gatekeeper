@@ -1,11 +1,11 @@
 # Clagentic Identity Assertion contract
 
-Contract version: **2.3.0** (assertion version claim `cia` = `1` or `2`).
+Contract version: **2.2.0** (assertion version claim `cia` = `1` or `2`).
 Major 2 adds one `origin` value, `driven` (section 3.3), and ships alongside
 major 1: both verify, every major 1 assertion and vector stays valid, and the
 version policy is in section 11. Version 2.1.0 adds an optional, informational
 delivery signal that says why no identity was delivered (section 6.1). Version
-2.3.0 adds the optional vector manifest field `verifier_majors` (section 10).
+2.2.0 adds the optional vector manifest field `verifier_majors` (section 10).
 
 This document is normative. It defines one artifact, the **Identity
 Assertion**: a signed statement of which actor is acting, on whose behalf,
@@ -488,7 +488,7 @@ in their own tests.
   codes form a closed set; adding a code later is a MINOR change, and a
   consumer treats a code it does not know as plain absent. The signal is
   independent of `cia`: a major 1 verifier MAY implement it too.
-- Contract 2.3.0 is a MINOR change: the optional vector manifest field
+- Contract 2.2.0 is a MINOR change: the optional vector manifest field
   `verifier_majors` (section 10) is additive. It changes no claim, `cia`,
   failure code, token, key or schema `$id`, and a consumer that ignores it
   stays correct for a major 1 verifier.
