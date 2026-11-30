@@ -18,10 +18,11 @@ against `https://schemas.clagentic.ai/identity-assertion/2.json`
 
 Major 2 ships alongside major 1, so `v1/` is unchanged: its tokens and keys
 are exactly what a consumer pinned. A verifier of major 1 runs `v1/` alone. A
-verifier of major 2 runs `v1/` and `v2/`; in `v1/` the one vector that carries
-`cia` 2, `contract-version-unsupported`, is read by it as a valid token (it is
-unsupported only to a major 1 verifier), and `v2/` has the equivalent vector
-with `cia` 3. `v2/` covers the `driven` origin: accepted for ES256, EdDSA and
+verifier of major 2 runs `v1/` and `v2/`, selecting expectations by the
+`verifier_majors` field (see Manifest): in `v1/` the one vector that carries
+`cia` 2 is marked `[1]`, so a major 2 verifier skips it (it reads that token as
+valid; the token is unsupported only to a major 1 verifier), and `v2/` has the
+equivalent vector with `cia` 3, marked `[1, 2]`. `v2/` covers the `driven` origin: accepted for ES256, EdDSA and
 a peer, and refused in a `cia` 1 assertion, with a `human:` sub and at grade
 `harness`. It also carries the `delivery` vectors of the optional unavailability
 signal (section 6.1 of the spec). Those apply to any verifier, whatever majors
@@ -50,7 +51,13 @@ jwks_files         trusted issuer -> JWKS file in this directory
 vectors[]          see below
 ```
 
-Every vector has `id`, `description`, `kind` and `expect`.
+Every vector has `id`, `description`, `kind` and `expect`. A vector may also
+have `verifier_majors`, an optional list of contract majors: apply `expect`
+only when the highest major your verifier implements is in the list, and skip
+the vector otherwise; absent means `expect` applies to every verifier. A
+consumer that does not know the field stays correct for a major 1 verifier,
+because the listed expectation is the major 1 one. Select by the field, never
+by vector id.
 
 ### `kind: "token"`
 

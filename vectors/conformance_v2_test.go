@@ -3,6 +3,7 @@
 package vectors
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -12,28 +13,14 @@ func TestV2VectorsMatchReferenceVerifier(t *testing.T) {
 	if m.ContractVersion != "2.1.0" || m.Cia != 2 {
 		t.Fatalf("manifest is contract %s cia %d, want 2.1.0 cia 2", m.ContractVersion, m.Cia)
 	}
-	for _, v := range m.Vectors {
-		v := v
-		t.Run(v.ID, func(t *testing.T) {
-			if v.Kind == "delivery" {
-				checkDelivery(t, v)
-				return
-			}
-			got, code := verifyTokenUpTo(tr, v, int64(m.Cia))
-			if v.Expect.OK {
-				if code != "" {
-					t.Fatalf("expected success, got %s", code)
-				}
-				if got.Actor != v.Expect.Actor || got.Grade != v.Expect.Grade {
-					t.Fatalf("got actor=%s grade=%s, want actor=%s grade=%s", got.Actor, got.Grade, v.Expect.Actor, v.Expect.Grade)
-				}
-				return
-			}
-			if code != v.Expect.Error {
-				t.Fatalf("got %q, want %q", code, v.Expect.Error)
-			}
-		})
-	}
+	runVectorSet(t, m, tr, m.Cia, "")
+}
+
+// A major 2 verifier runs the v1 set as well as v2; the field decides which
+// v1 expectations hold for it.
+func TestV1VectorsMatchMajor2ReferenceVerifier(t *testing.T) {
+	m, tr := loadManifest(t)
+	runVectorSet(t, m, tr, 2, "")
 }
 
 // checkDelivery runs the section 6 checks and the section 7 reading of the
@@ -117,22 +104,78 @@ func TestV2DrivenInvariants(t *testing.T) {
 	}
 }
 
-// The v1 set stays the test of a major 1 verifier: its cia 2 vector is
-// unsupported there, and a major 2 verifier reads the same token as valid.
+// The v1 set stays the test of a major 1 verifier: a vector marked as not
+// applying to major 2 (the cia 2 token) is unsupported there, and a major 2
+// verifier reads the same token as valid.
 func TestV1UnsupportedVectorIsMajor1Only(t *testing.T) {
 	m, tr := loadManifest(t)
+	found := 0
 	for _, v := range m.Vectors {
-		if v.ID != "contract-version-unsupported" {
+		if len(v.VerifierMajors) == 0 || appliesTo(v, 2) {
 			continue
 		}
+		found++
 		if _, code := verifyTokenUpTo(tr, v, 1); code != "contract_version_unsupported" {
-			t.Fatalf("major 1 verifier got %q", code)
+			t.Fatalf("%s: major 1 verifier got %q", v.ID, code)
 		}
 		got, code := verifyTokenUpTo(tr, v, 2)
 		if code != "" || got.Grade != "workload" {
-			t.Fatalf("major 2 verifier got %q (%+v), want the token accepted", code, got)
+			t.Fatalf("%s: major 2 verifier got %q (%+v), want the token accepted", v.ID, code, got)
 		}
-		return
 	}
-	t.Fatal("v1 set lost its contract-version-unsupported vector")
+	if found == 0 {
+		t.Fatal("no v1 vector carries verifier_majors excluding major 2")
+	}
+}
+
+// A vector whose expected outcome depends on the verifier's major carries
+// verifier_majors: every token vector expecting contract_version_unsupported
+// for a cia above 1, and no marked vector lists a major at or above its own
+// token's cia. The field set is exactly one vector per set.
+func TestVerifierMajorsMarksEveryMajorDependentVector(t *testing.T) {
+	for _, tc := range []struct {
+		dir  string
+		want []int
+	}{
+		{vectorDir, []int{1}},
+		{vectorDirV2, []int{1, 2}},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			m, _ := loadManifestFrom(t, tc.dir)
+			marked := 0
+			for _, v := range m.Vectors {
+				if len(v.VerifierMajors) > 0 {
+					marked++
+					if !reflect.DeepEqual(v.VerifierMajors, tc.want) {
+						t.Errorf("%s: verifier_majors %v, want %v", v.ID, v.VerifierMajors, tc.want)
+					}
+				}
+				if v.Kind != "token" {
+					continue
+				}
+				parts := strings.Split(v.Token, ".")
+				if len(parts) < 2 {
+					continue
+				}
+				claims, ok := decodeObject(parts[1])
+				if !ok {
+					// An undecodable payload carries no cia, so its outcome
+					// cannot depend on the verifier's major.
+					continue
+				}
+				cia, _ := asInt(claims["cia"])
+				if cia > 1 && v.Expect.Error == "contract_version_unsupported" && len(v.VerifierMajors) == 0 {
+					t.Errorf("%s: expects contract_version_unsupported for cia %d without verifier_majors", v.ID, cia)
+				}
+				for _, major := range v.VerifierMajors {
+					if int64(major) >= cia {
+						t.Errorf("%s: verifier_majors lists %d, not below its token's cia %d", v.ID, major, cia)
+					}
+				}
+			}
+			if marked != 1 {
+				t.Errorf("%d vectors carry verifier_majors, want exactly 1", marked)
+			}
+		})
+	}
 }

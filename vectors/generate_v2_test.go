@@ -87,8 +87,8 @@ func TestRegenerateVectorsV2(t *testing.T) {
 			ed.token(with(sessionV2(), "grade", "harness", "spawn", "spawn-v2-0001", "dir", genDirB)), errE("claims_invalid")),
 		tokV("v2-origin-unknown", "An origin outside the major 2 vocabulary.", L, genDirA,
 			ed.token(with(sessionV2(), "origin", "cron")), errE("claims_invalid")),
-		tokV("v2-contract-version-unsupported", "Validly signed, cia is 3.", L, genDirA,
-			ed.token(with(sessionV2(), "cia", 3)), errE("contract_version_unsupported")),
+		forMajors(tokV("v2-contract-version-unsupported", "Validly signed, cia is 3.", L, genDirA,
+			ed.token(with(sessionV2(), "cia", 3)), errE("contract_version_unsupported")), 1, 2),
 
 		d("v2-delivery-withheld-owner-unsupported", "CLAGENTIC_IDENTITY_DIR is unset and the signal is owner_unsupported: withheld, reason owner_unsupported.",
 			layout{Dir: "unset", Unavailable: sp("owner_unsupported")}, withheldE("owner_unsupported")),

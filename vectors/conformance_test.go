@@ -97,21 +97,28 @@ func TestVectorsMatchReferenceVerifier(t *testing.T) {
 	if m.Cia != 1 {
 		t.Fatalf("manifest cia %d, this set is the pinned major 1 set", m.Cia)
 	}
+	runVectorSet(t, m, tr, m.Cia, "")
+}
+
+// runVectorSet runs every vector of m against the reference verifier as a
+// verifier whose highest implemented major is major, selecting expectations
+// only through the verifier_majors field.
+func runVectorSet(t *testing.T, m manifest, tr trust, major int, prefix string) {
+	t.Helper()
 	for _, v := range m.Vectors {
 		v := v
-		t.Run(v.ID, func(t *testing.T) {
+		t.Run(prefix+v.ID, func(t *testing.T) {
+			if !appliesTo(v, major) {
+				t.Skipf("verifier_majors %v excludes major %d", v.VerifierMajors, major)
+			}
 			var code string
 			var got outcome
 			switch v.Kind {
 			case "delivery":
-				envSet, dir := materialize(t, *v.Layout)
-				data, c := deliver(envSet, dir)
-				code = c
-				if code == "" && string(data) != v.Layout.Content {
-					t.Fatalf("delivered %q, want %q", data, v.Layout.Content)
-				}
+				checkDelivery(t, v)
+				return
 			case "token":
-				got, code = verifyTokenUpTo(tr, v, int64(m.Cia))
+				got, code = verifyTokenUpTo(tr, v, int64(major))
 			default:
 				t.Fatalf("unknown kind %q", v.Kind)
 			}
@@ -119,7 +126,7 @@ func TestVectorsMatchReferenceVerifier(t *testing.T) {
 				if code != "" {
 					t.Fatalf("expected success, got %s", code)
 				}
-				if v.Kind == "token" && (got.Actor != v.Expect.Actor || got.Grade != v.Expect.Grade) {
+				if got.Actor != v.Expect.Actor || got.Grade != v.Expect.Grade {
 					t.Fatalf("got actor=%s grade=%s, want actor=%s grade=%s", got.Actor, got.Grade, v.Expect.Actor, v.Expect.Grade)
 				}
 				return
