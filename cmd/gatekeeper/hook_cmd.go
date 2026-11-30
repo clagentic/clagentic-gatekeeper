@@ -369,8 +369,10 @@ func knownEvent(event string) bool {
 // runHookProcess is the process adapter for a launcher that starts a runtime as
 // a subprocess: it issues a session before exec and prints the assignment the
 // child's environment needs. Unlike the event hooks it fails loudly, with a
-// non-zero exit and nothing on stdout, because the launcher is the one to
-// decide what a runtime without an identity may do.
+// non-zero exit, because the launcher is the one to decide what a runtime
+// without an identity may do. When the issuer path withholds the identity,
+// stdout carries only the contract's unavailability signal; a usage error
+// prints nothing.
 func runHookProcess(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("hook process", flag.ContinueOnError)
 	socket := fs.String("socket", "", "issuer unix socket (required unless --config names one)")
@@ -389,6 +391,14 @@ func runHookProcess(args []string, stdout io.Writer) error {
 	}
 	line, err := hook.ProcessAssignment(identity.Client{Socket: sock, Timeout: hookCallTimeout}, *definition, *origin)
 	if err != nil {
+		// A withheld identity is signalled on stdout and still fails: the exit
+		// stays non-zero so a launcher keyed on it is unchanged.
+		var w *hook.WithheldError
+		if errors.As(err, &w) {
+			if _, werr := fmt.Fprintln(stdout, w.Signal()); werr != nil {
+				return fmt.Errorf("hook process: write signal: %w (after %v)", werr, err)
+			}
+		}
 		return fmt.Errorf("hook process: %w", err)
 	}
 	if _, err := fmt.Fprintln(stdout, line); err != nil {

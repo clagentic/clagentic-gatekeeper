@@ -95,9 +95,27 @@ parent of the `hook process` invocation), so run it as a direct child of the
 launcher, not through `sh -c` from a script that is itself a wrapper of
 something else.
 
-It exits non-zero and prints nothing when it cannot issue. Unlike the event
-hooks it is not fail-open: the launcher decides what a child with no identity
-may do.
+When the issuer path yields no assertion, it exits non-zero (1, never 2) and
+prints exactly one line, `CLAGENTIC_IDENTITY_UNAVAILABLE=<code>`
+(identity contract section 6.1), never together with the directory line; the
+cause goes to stderr. The code is:
+
+- `owner_unsupported`: the issuer refused with `peer_uid_refused` (it serves only
+  the user it runs as).
+- `issuer_unavailable`: every other case: the issuer is unreachable, it refused
+  with any other code, it answered with something that is not a refusal body,
+  or the issued directory is not deliverable.
+
+A usage error (an unknown flag, `--origin human`, a `--definition` that is not a
+plain name, no socket named) withholds nothing from the issuer path: it exits
+non-zero and prints nothing on stdout. Unlike the event hooks the adapter is not
+fail-open: the launcher decides what a child with no identity may do, and a
+launcher keyed on the exit code is unaffected by the signal line.
+
+The adapter prints a line; it does not own the child's environment. A launcher
+that applies the `CLAGENTIC_IDENTITY_DIR` line MUST remove an inherited
+`CLAGENTIC_IDENTITY_UNAVAILABLE` from the child environment (contract section
+6.1), and sets the signal only when it applies no directory line.
 
 ## Claude Code hooks
 
@@ -331,7 +349,11 @@ runtime a 5s timeout.
 Consumers must fail closed on an absent or invalid `CLAGENTIC_IDENTITY_DIR`; the
 hook's delivery is best effort by design. A launcher that deliberately delivers
 nothing may say why with the optional `CLAGENTIC_IDENTITY_UNAVAILABLE` signal
-of the identity contract (section 6.1); the hooks never set it.
+of the identity contract (section 6.1); `gatekeeper hook process` prints it (see
+the process adapter). The Claude Code event hooks never set it: they are
+fail-open and best effort, and the one statement the pre-tool-use rewrite adds
+is the `export CLAGENTIC_IDENTITY_DIR=<dir>; ` the allow rule admits. With the
+directory set the signal is ignored (contract section 7).
 
 ### Warn mode first
 

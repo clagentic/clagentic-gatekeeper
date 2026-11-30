@@ -31,10 +31,46 @@ func ProcessAssignment(is Issuer, definition, origin string) (string, error) {
 	}
 	issued, err := is.IssueSession(req)
 	if err != nil {
-		return "", err
+		return "", withheld(err)
 	}
 	if err := CheckDeliverable(issued.Dir); err != nil {
-		return "", err
+		return "", withheld(err)
 	}
 	return EnvDir + "=" + issued.Dir, nil
+}
+
+// EnvUnavailable is the optional launcher signal of the identity contract
+// (section 6.1): why a launcher deliberately delivered no identity.
+const EnvUnavailable = "CLAGENTIC_IDENTITY_UNAVAILABLE"
+
+// Reason codes of the signal, the closed set of the identity contract.
+const (
+	ReasonOwnerUnsupported  = "owner_unsupported"
+	ReasonIssuerUnavailable = "issuer_unavailable"
+)
+
+// WithheldError is a failure to obtain a deliverable assertion from the issuer.
+// It is distinct from a usage error, which is the caller's to fix and withholds
+// nothing.
+type WithheldError struct {
+	Reason string
+	Err    error
+}
+
+func (e *WithheldError) Error() string { return e.Err.Error() }
+func (e *WithheldError) Unwrap() error { return e.Err }
+
+// Signal is the one stdout line a launcher applies when no assertion was
+// delivered. It is never printed together with the directory line.
+func (e *WithheldError) Signal() string { return EnvUnavailable + "=" + e.Reason }
+
+// withheld classifies a failed issuance: an issuer that serves only another
+// user is owner_unsupported; every other refusal, an unreachable issuer and an
+// undeliverable directory are issuer_unavailable.
+func withheld(err error) error {
+	reason := ReasonIssuerUnavailable
+	if ie, ok := identity.IsIssueError(err); ok && ie.Code == identity.CodePeerUIDRefused {
+		reason = ReasonOwnerUnsupported
+	}
+	return &WithheldError{Reason: reason, Err: err}
 }
