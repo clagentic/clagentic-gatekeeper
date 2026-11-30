@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -221,7 +223,7 @@ func TestHooksAgainstARealServe(t *testing.T) {
 	r = runBinary(t, "", bin, "hook", "process", "--socket", sock, "--definition", "example-builder")
 	line := strings.TrimSpace(r.stdout)
 	procDir, ok := strings.CutPrefix(line, "CLAGENTIC_IDENTITY_DIR=")
-	if r.code != 0 || !ok {
+	if r.code != 0 || !ok || strings.Count(r.stdout, "\n") != 1 || strings.Contains(r.stdout, "CLAGENTIC_IDENTITY_UNAVAILABLE") {
 		t.Fatalf("hook process: %+v", r)
 	}
 	if c := claimsOf(t, procDir); c["grade"] != "workload" {
@@ -251,10 +253,53 @@ func TestHookFailsOpenWithoutAnIssuer(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), "absent.sock") {
 		t.Fatalf("the failure was not logged: %q %v", raw, err)
 	}
-	// A launcher is told: the process adapter fails loudly and prints nothing.
+	// A launcher is told: the process adapter fails loudly and signals why.
 	r = runBinary(t, "", bin, "hook", "process", "--socket", sock)
-	if r.code == 0 || r.stdout != "" {
+	if r.code == 0 || r.code == 2 || r.stdout != "CLAGENTIC_IDENTITY_UNAVAILABLE=issuer_unavailable\n" || r.stderr == "" {
 		t.Fatalf("hook process without an issuer: %+v", r)
+	}
+}
+
+// The process adapter's signal for each way the issuer path withholds an
+// identity, through runHook (the dispatch the binary uses) against a real HTTP
+// server on a unix socket. A usage failure withholds nothing and prints nothing.
+func TestHookProcessUnavailabilitySignal(t *testing.T) {
+	serve := func(status int, body string) string {
+		sock := filepath.Join(t.TempDir(), "i.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		})}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return sock
+	}
+	refusal := func(code string) string { return `{"error":"` + code + `","message":"refused"}` }
+	cases := []struct {
+		name   string
+		args   func() []string
+		stdout string
+	}{
+		{"peer_uid_refused", func() []string { return []string{"process", "--socket", serve(403, refusal("peer_uid_refused"))} }, "CLAGENTIC_IDENTITY_UNAVAILABLE=owner_unsupported\n"},
+		{"definition_unknown", func() []string { return []string{"process", "--socket", serve(400, refusal("definition_unknown"))} }, "CLAGENTIC_IDENTITY_UNAVAILABLE=issuer_unavailable\n"},
+		{"origin_forbidden", func() []string { return []string{"process", "--socket", serve(403, refusal("origin_forbidden"))} }, "CLAGENTIC_IDENTITY_UNAVAILABLE=issuer_unavailable\n"},
+		{"non-json 500", func() []string { return []string{"process", "--socket", serve(500, "boom")} }, "CLAGENTIC_IDENTITY_UNAVAILABLE=issuer_unavailable\n"},
+		{"no listener", func() []string { return []string{"process", "--socket", filepath.Join(t.TempDir(), "none.sock")} }, "CLAGENTIC_IDENTITY_UNAVAILABLE=issuer_unavailable\n"},
+		{"usage: origin human", func() []string { return []string{"process", "--socket", "/x", "--origin", "human"} }, ""},
+		{"usage: non-plain definition", func() []string { return []string{"process", "--socket", "/x", "--definition", "../x"} }, ""},
+		{"usage: unknown flag", func() []string { return []string{"process", "--bogus"} }, ""},
+		{"usage: no socket", func() []string { return []string{"process"} }, ""},
+	}
+	for _, c := range cases {
+		var out, errb bytes.Buffer
+		code := runHook(c.args(), strings.NewReader(""), &out, &errb)
+		if code == 0 || code == 2 || out.String() != c.stdout || strings.Contains(out.String(), "CLAGENTIC_IDENTITY_DIR") || errb.Len() == 0 {
+			t.Errorf("%s: code %d stdout %q stderr %q", c.name, code, out.String(), errb.String())
+		}
 	}
 }
 
