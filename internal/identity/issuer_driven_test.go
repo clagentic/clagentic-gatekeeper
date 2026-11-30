@@ -83,4 +83,7 @@ func TestHumanStillRefusedWithDrivenAvailable(t *testing.T) {
 	if !ok || ie.Code != CodeBadRequest {
 		t.Fatalf("unknown origin got %v", err)
 	}
+	if !strings.Contains(ie.Message, "driven") || !strings.Contains(ie.Message, "interactive") {
+		t.Fatalf("unknown origin message %q does not name driven and the rejected value", ie.Message)
+	}
 }

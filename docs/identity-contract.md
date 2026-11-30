@@ -118,6 +118,13 @@ of `grade` or `origin` (`claims_invalid`); adding a value is a major version
 change (section 11). The origin vocabulary of an assertion is the one of its
 own `cia` (section 3.3).
 
+### 3.2 Reading the chain
+
+- Who did it: `act.sub` of the outermost `act` when present, else `sub`.
+- Operator-originated: `sub` is a `human:` actor and there is no `act`.
+- Human-directed: `sub` is a `human:` actor and an `act` chain is present.
+- Autonomous: `sub` is not a `human:` actor.
+
 ### 3.3 Origin vocabulary
 
 | `cia` | Valid `origin` values |
@@ -149,13 +156,6 @@ it gets a workload assertion whoever types into it.
   as `contract_version_unsupported`, which is a refusal and never a
   misreading.
 - An exchange (section 9) carries `origin` and `cia` over unchanged.
-
-### 3.2 Reading the chain
-
-- Who did it: `act.sub` of the outermost `act` when present, else `sub`.
-- Operator-originated: `sub` is a `human:` actor and there is no `act`.
-- Human-directed: `sub` is a `human:` actor and an `act` chain is present.
-- Autonomous: `sub` is not a `human:` actor.
 
 ## 4. Verification
 
