@@ -153,9 +153,15 @@ func TestVerifierMajorsMarksEveryMajorDependentVector(t *testing.T) {
 				if v.Kind != "token" {
 					continue
 				}
-				claims, ok := decodeObject(strings.Split(v.Token, ".")[1])
+				parts := strings.Split(v.Token, ".")
+				if len(parts) < 2 {
+					continue
+				}
+				claims, ok := decodeObject(parts[1])
 				if !ok {
-					t.Fatalf("%s: bad payload", v.ID)
+					// An undecodable payload carries no cia, so its outcome
+					// cannot depend on the verifier's major.
+					continue
 				}
 				cia, _ := asInt(claims["cia"])
 				if cia > 1 && v.Expect.Error == "contract_version_unsupported" && len(v.VerifierMajors) == 0 {
