@@ -61,6 +61,17 @@ merge:
     - cmd: "/usr/local/bin/gatekeeper version --json"
       description: "Read back the installed gatekeeper binary's source commit and dirty flag. Expected: commit equal to the merged SHA (supplied by the {merged_sha} placeholder in the install step) with commit_source build_flag; commit null or commit_source none means the install did not receive the commit."
       on_failure: warn
+    # Brings the unit and config of this host to the release just installed:
+    # serve-install updates the unit (a locally edited unit gets the required
+    # settings through a drop-in, not a rewrite) and applies the config
+    # migrations, with a backup and a printed revert command, and runs one
+    # daemon-reload; it never restarts, so it must run before serve-restart below.
+    # Unit and config come from the installed unit. Single command, no shell
+    # operators; --binary follows the install step's PREFIX. on_failure is warn
+    # for the same reason as the readback above.
+    - cmd: "/usr/local/bin/gatekeeper serve-install --binary /usr/local/bin/gatekeeper"
+      description: "Install or update the serve systemd unit from the shipped template and migrate the gatekeeper config (for example, drop an identity.spawn_root inside the RuntimeDirectory so serve resolves its spawn root under StateDirectory). Prints each file's action and diff, the backup directory and the serve-revert command; runs one daemon-reload when a unit file changed and never restarts. A locally edited unit is left as is and gets a serve-install drop-in. Prints one line and exits 0 when systemctl is absent."
+      on_failure: warn
     # Brings the running serve onto the build just installed. Single command, no
     # shell operators; --binary follows the install step's PREFIX and
     # --expect-commit takes the {merged_sha} placeholder. Unit and socket use the

@@ -775,8 +775,9 @@ root and its source at start, and one warning when the root is volatile (inside 
 
 Migration: a unit that already has `StateDirectory=` and a config with no
 `identity.spawn_root` moves to `<StateDirectory>/spawn` at its next restart,
-which empties the old root once; a config that sets `identity.spawn_root` keeps
-its value. The hook also handles a missing directory: a missing session
+which empties the old root once; a config that sets a persistent
+`identity.spawn_root` keeps its value, and `serve-install` removes one that lies
+inside the `RuntimeDirectory` (see "Installing and updating the unit"). The hook also handles a missing directory: a missing session
 directory is answered with one new session assertion (the same definition), and
 a stale child record is dropped and the child issued again, at most one session
 re-issue per hook event, so live sessions recover on their next call.
@@ -809,6 +810,67 @@ the socket answers a request. The socket file appears before `serve` writes
 succeeds, not when the socket file appears. A consumer that reads `jwks_path`
 directly should wait for that answer too: on a first start the file is absent
 until then, and after a restart it still holds the previous key set until then.
+
+#### Installing and updating the unit: `serve-install`
+
+`gatekeeper serve-install [--unit <unit>] [--unit-dir <dir>] [--binary <path>] [--config <path>] [--user <user>] [--group <group>] [--backup-dir <dir>] [--force] [--dry-run]`
+installs or updates the serve unit from the shipped template and applies the
+release's config migrations. Copying the example unit by hand and adjusting it
+stays available as the manual alternative. The command asks for no confirmation,
+and it never starts, stops, restarts, enables or disables anything: it runs one
+`systemctl daemon-reload` when a unit file or drop-in changed, and
+`serve-restart` owns the restart.
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--unit` | `clagentic-gatekeeper.service` | The unit to install or update. |
+| `--unit-dir` | none | Where a unit that is not installed yet goes. An installed unit's directory comes from `systemctl show -p FragmentPath`. Without systemctl it also names where to read the installed unit. |
+| `--binary`, `--user`, `--group` | the installed unit's | `ExecStart=` binary, `User=` and `Group=`. |
+| `--config` | `--config` of the installed unit's `ExecStart=` | The config file to migrate. A relative path in `ExecStart=` is resolved against `WorkingDirectory=`; with none the config step is skipped and says so. |
+| `--backup-dir` | `serve-install-backups/<UTC timestamp>` beside the config file | This run's backups, mode 0700. |
+| `--force` | off | Replace a locally edited unit with the template. |
+| `--dry-run` | off | Print a unified diff per file and the migrations that would apply; write nothing, make no backup, run no `daemon-reload`. |
+
+A fresh install (the unit is not loaded) needs `--unit-dir`, `--binary`,
+`--config`, `--user` and `--group`.
+
+Every file serve-install writes starts with a marker line, `# serve-install:
+sha256=<hash of the rest of the file>`. A file whose hash matches is unmodified
+and is rewritten when the template changes, keeping its `User=`, `Group=`,
+`ExecStart=` binary and `--config` unless a flag overrides them. A unit with no
+marker (copied by hand) or a mismatched hash is locally edited, and is never
+rewritten without `--force`. Instead, the settings this release requires and the
+unit lacks (`StateDirectory=` and `StateDirectoryMode=`) go in a drop-in,
+`<unit dir>/<unit>.d/50-serve-install.conf`, which serve-install owns; the output
+says the base unit was left. A second run right after the first writes nothing.
+
+Config migrations run in order, each on the parsed config, which keeps comments
+and every other key; blank lines are not kept, and the file is re-indented to two
+spaces. The result must load through the loader `serve` uses before it replaces
+the file, atomically, with the original mode and owner. Migration 1,
+`spawn-root-volatile`, removes `identity.spawn_root` when it lies inside the
+unit's `RuntimeDirectory=` (or on a tmpfs or ramfs) and the unit has
+`StateDirectory=` after the run, so `serve` resolves `<StateDirectory>/spawn`. A
+persistent `spawn_root`, or a unit without `StateDirectory=`, leaves the config
+byte for byte unchanged and the output names the migration and why.
+
+Before any write, each file the run replaces is copied into the backup directory
+and `manifest.json` records every path, its backup (or `created`) and the sha256
+before and after. The output ends with the backup directory and the revert
+command. A write that fails after an earlier one restores what the run wrote and
+reloads before it exits non-zero. Without systemctl the unit step prints one line
+and is skipped with exit 0; the config step still runs when a config is named.
+
+`gatekeeper serve-revert --manifest <path> [--force]` restores every replaced
+file from the manifest, removes every file the run created and runs one
+`daemon-reload`, without a restart. It refuses, writing nothing and exiting
+non-zero, when a target's current sha256 is not the manifest's after-hash (the
+file was edited since the run) unless `--force` is given.
+
+The repository's post-merge steps run
+`serve-install --binary /usr/local/bin/gatekeeper` after the version readback and
+before `serve-restart`, so a merge brings the unit and config of the host to the
+release without a hand step.
 
 #### Restarting onto a new build: `serve-restart`
 

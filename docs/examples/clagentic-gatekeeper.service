@@ -1,6 +1,8 @@
-# Example systemd unit for `gatekeeper serve`. Copy it to the unit directory,
-# adjust the paths and the user, and see "Running under a service manager" in
-# docs/SETUP.md for what each setting is for.
+# Systemd unit for `gatekeeper serve`. `gatekeeper serve-install` installs it
+# from this template and updates it on an existing host (see "Installing and
+# updating the unit" in docs/SETUP.md); copying it by hand and adjusting the
+# paths and the user is the manual alternative. See "Running under a service
+# manager" in docs/SETUP.md for what each setting is for.
 [Unit]
 Description=clagentic: gatekeeper identity assertion issuer
 After=local-fs.target
