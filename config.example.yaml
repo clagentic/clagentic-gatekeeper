@@ -409,8 +409,9 @@ roles:
 #   # warning when the root is volatile (inside a RUNTIME_DIRECTORY entry or on a
 #   # tmpfs/ramfs). It still starts. Migration: a unit that has StateDirectory=
 #   # and no spawn_root moves to <StateDirectory>/spawn at its next restart; a
-#   # config that sets spawn_root keeps that value. serve-restart prints the root
-#   # the running serve resolved.
+#   # config that sets a persistent spawn_root keeps that value, and
+#   # serve-install removes one inside the unit's RuntimeDirectory. serve-restart
+#   # prints the root the running serve resolved.
 #   # spawn_root: /srv/gatekeeper/spawn
 #   # Default and maximum 43200.
 #   session_ttl_seconds: 43200

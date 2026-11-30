@@ -51,10 +51,10 @@ func main() {
 		}
 	case "hook":
 		os.Exit(runHook(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
-	case "hooks-install", "render-agent", "self-check", "serve-restart":
+	case "hooks-install", "render-agent", "self-check", "serve-restart", "serve-install", "serve-revert":
 		run := map[string]func([]string, io.Writer) error{
 			"hooks-install": runHooksInstall, "render-agent": runRenderAgent, "self-check": runSelfCheck,
-			"serve-restart": runServeRestart,
+			"serve-restart": runServeRestart, "serve-install": runServeInstall, "serve-revert": runServeRevert,
 		}[os.Args[1]]
 		if err := run(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -82,7 +82,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  issue-child [--socket <path>] [--config <path>] [--parent-token-file <path>] --agent-type <name> --agent-id <id> [--json]")
 	fmt.Fprintln(os.Stderr, "  self-check [--socket <path>] [--config <path>] [--jwks-path <path>]   (socket reachable, key set file identical to the served key set)")
 	fmt.Fprintln(os.Stderr, "  serve-restart --binary <path> [--unit <unit>] [--expect-commit <sha>] [--wait <duration>] [--socket <path>] [--config <path>]   (restart an active serve unit, wait for the socket, read back the running commit)")
-	fmt.Fprintln(os.Stderr, "  hook claude-code <session-start|subagent-start|pre-tool-use-bash|subagent-stop|user-prompt-submit> --socket <path> --state-dir <dir> [--mode warn|enforce]   (reads the hook JSON on stdin)")
+	fmt.Fprintln(os.Stderr, "  serve-install [--unit <unit>] [--unit-dir <dir>] [--binary <path>] [--config <path>] [--user <user>] [--group <group>] [--backup-dir <dir>] [--force] [--dry-run]   (install or update the serve unit from the template and migrate the config; daemon-reload, never a restart)")
+	fmt.Fprintln(os.Stderr, "  serve-revert --manifest <path> [--force]   (undo a serve-install run from its backup manifest)")
+	fmt.Fprintln(os.Stderr, "  hook claude-code<session-start|subagent-start|pre-tool-use-bash|subagent-stop|user-prompt-submit> --socket <path> --state-dir <dir> [--mode warn|enforce]   (reads the hook JSON on stdin)")
 	fmt.Fprintln(os.Stderr, "  hook process --socket <path> [--definition <name>] [--origin <origin>]   (prints "+hookEnvName+"=<dir> for a launcher's child)")
 	fmt.Fprintln(os.Stderr, "  hooks-install --runtime claude-code --settings <path> --socket <path> [--mode warn|enforce] [--remove] [--dry-run]")
 	fmt.Fprintln(os.Stderr, "  render-agent --runtime claude-code [--definitions-dir <dir>] <definition>")

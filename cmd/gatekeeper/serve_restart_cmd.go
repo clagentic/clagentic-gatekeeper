@@ -199,23 +199,7 @@ func reportRunningSpawnRoot(stdout io.Writer, host restartHost, pid int) {
 			env[k] = v
 		}
 	}
-	args := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
-	cfgPath, socket := serveDefaultConfigPath, ""
-	for i := 0; i < len(args); i++ {
-		for _, f := range []struct {
-			names []string
-			dst   *string
-		}{{[]string{"--config", "-config"}, &cfgPath}, {[]string{"--socket", "-socket"}, &socket}} {
-			for _, n := range f.names {
-				if args[i] == n && i+1 < len(args) {
-					*f.dst = args[i+1]
-					i++
-				} else if v, ok := strings.CutPrefix(args[i], n+"="); ok {
-					*f.dst = v
-				}
-			}
-		}
-	}
+	cfgPath, socket := serveArgPaths(strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00"))
 	if !filepath.IsAbs(cfgPath) {
 		// serve resolved a relative config against its own working directory, not
 		// this process's.
@@ -247,6 +231,31 @@ func reportRunningSpawnRoot(stdout io.Writer, host restartHost, pid int) {
 	if volatile {
 		fmt.Fprintf(stdout, "spawn root: WARNING: %s; every restart removes its delivery directories. Set identity.spawn_root to a persistent directory, or give the unit StateDirectory= and leave it unset\n", why)
 	}
+}
+
+// serveArgPaths returns the config and socket paths a serve command line names:
+// the last --config/-config and --socket/-socket value, in either "--flag value"
+// or "--flag=value" form. The config is serveDefaultConfigPath and the socket ""
+// when the line names none. serve-restart reads a running process's argv with it
+// and serve-install reads a unit's ExecStart.
+func serveArgPaths(args []string) (cfgPath, socket string) {
+	cfgPath = serveDefaultConfigPath
+	for i := 0; i < len(args); i++ {
+		for _, f := range []struct {
+			names []string
+			dst   *string
+		}{{[]string{"--config", "-config"}, &cfgPath}, {[]string{"--socket", "-socket"}, &socket}} {
+			for _, n := range f.names {
+				if args[i] == n && i+1 < len(args) {
+					*f.dst = args[i+1]
+					i++
+				} else if v, ok := strings.CutPrefix(args[i], n+"="); ok {
+					*f.dst = v
+				}
+			}
+		}
+	}
+	return cfgPath, socket
 }
 
 func commitOrUnknown(v buildVersion) string {
