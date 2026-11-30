@@ -76,7 +76,30 @@ type vector struct {
 	ObservedDir string      `json:"observed_dir,omitempty"`
 	Token       string      `json:"token,omitempty"`
 	Layout      *layout     `json:"layout,omitempty"`
-	Expect      expectation `json:"expect"`
+	// VerifierMajors, when present, lists the contract majors for which Expect
+	// holds; absent means every verifier that runs the set.
+	VerifierMajors []int       `json:"verifier_majors,omitempty"`
+	Expect         expectation `json:"expect"`
+}
+
+// appliesTo reports whether v's expectation holds for a verifier whose highest
+// implemented major is major.
+func appliesTo(v vector, major int) bool {
+	if len(v.VerifierMajors) == 0 {
+		return true
+	}
+	for _, m := range v.VerifierMajors {
+		if m == major {
+			return true
+		}
+	}
+	return false
+}
+
+// forMajors marks v as applying only to verifiers of the listed majors.
+func forMajors(v vector, majors ...int) vector {
+	v.VerifierMajors = majors
+	return v
 }
 
 type trustedIssuer struct {

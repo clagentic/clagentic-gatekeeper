@@ -231,7 +231,7 @@ func TestRegenerateVectors(t *testing.T) {
 		tokV("time-exp-fractional", "exp is a fractional number.", L, genDirA, tok(ed, with(session(), "exp", float64(genNow)+0.5)), errE("claims_invalid")),
 		tokV("time-exp-fractional-expired", "exp is fractional and also in the past; the type fault wins over expired.", L, genDirA, tok(ed, with(session(), "exp", float64(genNow-3600)+0.5)), errE("claims_invalid")),
 
-		tokV("contract-version-unsupported", "Validly signed, cia is 2.", L, genDirA, tok(ed, with(session(), "cia", 2)), errE("contract_version_unsupported")),
+		forMajors(tokV("contract-version-unsupported", "Validly signed, cia is 2.", L, genDirA, tok(ed, with(session(), "cia", 2)), errE("contract_version_unsupported")), 1),
 
 		tokV("workload-missing-dir", "Workload local assertion without dir.", L, genDirA, tok(ed, with(session(), "dir", nil)), errE("claims_invalid")),
 		tokV("workload-missing-sid", "Workload assertion without sid.", L, genDirA, tok(ed, with(session(), "sid", nil)), errE("claims_invalid")),
