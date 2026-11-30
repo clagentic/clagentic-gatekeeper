@@ -379,6 +379,18 @@ type manifestEntry struct {
 // changes and daemon-reloads once when a unit file changed. A failed write
 // restores what the run already wrote from its own backup before it returns.
 func applyInstall(host installHost, changes []installChange, backupDir string, now time.Time) (string, error) {
+	// The manifest outlives this process's working directory, so every path in
+	// it is absolute and serve-revert works from anywhere.
+	backupDir, err := filepath.Abs(backupDir)
+	if err != nil {
+		return "", err
+	}
+	changes = append([]installChange(nil), changes...)
+	for i := range changes {
+		if changes[i].path, err = filepath.Abs(changes[i].path); err != nil {
+			return "", err
+		}
+	}
 	for _, c := range changes {
 		if !c.isUnitFile() {
 			continue
@@ -438,7 +450,7 @@ func applyInstall(host installHost, changes []installChange, backupDir string, n
 		}
 		if err != nil {
 			err = fmt.Errorf("write %s: %w", c.path, err)
-			if rerr := restoreEntries(host, m, m.Entries[:i]); rerr != nil {
+			if _, rerr := restoreEntries(host, m, m.Entries[:i]); rerr != nil {
 				err = errors.Join(err, fmt.Errorf("restore: %w", rerr))
 			}
 			for _, done := range changes[:i] {
@@ -463,24 +475,29 @@ func applyInstall(host installHost, changes []installChange, backupDir string, n
 
 // restoreEntries undoes entries, last first: a replaced file gets its backed-up
 // bytes back, a created file is removed, and a directory the run created is
-// removed once empty.
-func restoreEntries(host installHost, m installManifest, entries []manifestEntry) error {
+// removed once empty. It goes on past a failure and returns every error joined;
+// unitChanged reports that a unit file or drop-in was restored or removed, so the
+// caller daemon-reloads even when a later restore failed.
+func restoreEntries(host installHost, m installManifest, entries []manifestEntry) (unitChanged bool, err error) {
 	var errs []error
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
+		var rerr error
 		if e.Created {
-			if err := os.Remove(e.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
+			if rerr = os.Remove(e.Path); errors.Is(rerr, fs.ErrNotExist) {
+				rerr = nil
 			}
+		} else {
+			var data []byte
+			if data, rerr = os.ReadFile(e.Backup); rerr == nil {
+				rerr = host.WriteAtomic(e.Path, data, os.FileMode(e.Mode))
+			}
+		}
+		if rerr != nil {
+			errs = append(errs, fmt.Errorf("restore %s: %w", e.Path, rerr))
 			continue
 		}
-		data, err := os.ReadFile(e.Backup)
-		if err == nil {
-			err = host.WriteAtomic(e.Path, data, os.FileMode(e.Mode))
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("restore %s: %w", e.Path, err))
-		}
+		unitChanged = unitChanged || e.Kind == kindUnit || e.Kind == kindDropIn
 	}
 	for _, d := range m.CreatedDirs {
 		left, err := os.ReadDir(d)
@@ -496,7 +513,7 @@ func restoreEntries(host installHost, m installManifest, entries []manifestEntry
 			}
 		}
 	}
-	return errors.Join(errs...)
+	return unitChanged, errors.Join(errs...)
 }
 
 func runServeRevertWith(args []string, host installHost, stdout io.Writer) error {
@@ -529,23 +546,24 @@ func runServeRevertWith(args []string, host installHost, stdout io.Writer) error
 			return fmt.Errorf("serve-revert: refusing, nothing written: changed or missing since the serve-install run: %s (--force reverts anyway)", strings.Join(edited, ", "))
 		}
 	}
-	if err := restoreEntries(host, m, m.Entries); err != nil {
-		return fmt.Errorf("serve-revert: %w", err)
-	}
-	reload := false
-	for _, e := range m.Entries {
-		verb := "restored"
-		if e.Created {
-			verb = "removed"
+	reload, rerr := restoreEntries(host, m, m.Entries)
+	if rerr == nil {
+		for _, e := range m.Entries {
+			verb := "restored"
+			if e.Created {
+				verb = "removed"
+			}
+			fmt.Fprintf(stdout, "%s %s: %s\n", e.Kind, e.Path, verb)
 		}
-		fmt.Fprintf(stdout, "%s %s: %s\n", e.Kind, e.Path, verb)
-		reload = reload || e.Kind == kindUnit || e.Kind == kindDropIn
 	}
 	if reload {
 		if err := host.DaemonReload(); err != nil {
-			return fmt.Errorf("serve-revert: daemon-reload: %w", err)
+			return errors.Join(rerr, fmt.Errorf("serve-revert: daemon-reload: %w", err))
 		}
 		fmt.Fprintln(stdout, "daemon-reload: done; the unit is not restarted (serve-restart restarts it)")
+	}
+	if rerr != nil {
+		return fmt.Errorf("serve-revert: %w", rerr)
 	}
 	return nil
 }

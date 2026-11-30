@@ -58,19 +58,80 @@ type unitValues struct{ user, group, binary, config string }
 // binary and --config argument of ExecStart=.
 func valuesFromUnit(text string) unitValues {
 	v := unitValues{user: unitSetting(text, "User"), group: unitSetting(text, "Group")}
-	if fields := strings.Fields(unitSetting(text, "ExecStart")); len(fields) > 0 {
+	if fields := splitUnitArgs(unitSetting(text, "ExecStart")); len(fields) > 0 {
 		v.binary = strings.TrimLeft(fields[0], "-+!:")
 		v.config, _ = serveArgPaths(fields[1:])
 	}
 	return v
 }
 
+// splitUnitArgs splits a command line the way systemd does: words separated by
+// whitespace, double or single quotes grouping a word, and a backslash escaping
+// the next character (\s is a space, \n and \t their controls).
+func splitUnitArgs(s string) []string {
+	var words []string
+	var cur strings.Builder
+	inWord, quote := false, rune(0)
+	escaped := false
+	for _, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+			switch r {
+			case 's':
+				r = ' '
+			case 'n':
+				r = '\n'
+			case 't':
+				r = '\t'
+			}
+			cur.WriteRune(r)
+		case r == '\\':
+			escaped, inWord = true, true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, inWord = r, true
+		case r == ' ' || r == '\t':
+			if inWord {
+				words = append(words, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, cur.String())
+	}
+	return words
+}
+
+// quoteUnitArg is v as one ExecStart word: unchanged unless it holds a space,
+// quote or backslash, then double-quoted with those escaped.
+func quoteUnitArg(v string) string {
+	if !strings.ContainsAny(v, " \t\"'\\") {
+		return v
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`
+}
+
 // renderServeUnit is the shipped template with the host's values in User=,
 // Group= and ExecStart=. The marker is not included.
 func renderServeUnit(v unitValues) (string, error) {
 	for name, val := range map[string]string{"user": v.user, "group": v.group, "binary": v.binary, "config": v.config} {
-		if val == "" || strings.ContainsAny(val, " \t\n") {
-			return "", fmt.Errorf("unit %s %q must be non-empty and contain no whitespace", name, val)
+		bad := strings.ContainsAny(val, "\n\r")
+		if name == "user" || name == "group" {
+			bad = bad || strings.ContainsAny(val, " \t")
+		}
+		if val == "" || bad {
+			return "", fmt.Errorf("unit %s %q must be non-empty and contain no line break (user and group no whitespace)", name, val)
 		}
 	}
 	lines := strings.Split(examples.ServeUnit, "\n")
@@ -82,7 +143,7 @@ func renderServeUnit(v unitValues) (string, error) {
 		case strings.HasPrefix(line, "Group="):
 			lines[i] = "Group=" + v.group
 		case strings.HasPrefix(line, "ExecStart="):
-			lines[i] = "ExecStart=" + v.binary + " serve --config " + v.config
+			lines[i] = "ExecStart=" + quoteUnitArg(v.binary) + " serve --config " + quoteUnitArg(v.config)
 		default:
 			continue
 		}

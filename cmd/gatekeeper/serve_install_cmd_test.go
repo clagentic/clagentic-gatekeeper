@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -190,8 +191,11 @@ func wantMigrated(t *testing.T, d *installFixture) {
 		t.Errorf("config still has spawn_root:\n%s", got)
 	}
 	st, err := os.Stat(d.cfgPath)
-	if err != nil || st.Mode().Perm() != 0o640 {
-		t.Errorf("config mode = %v (err %v), want 0640", st.Mode().Perm(), err)
+	if err != nil {
+		t.Fatalf("stat migrated config: %v", err)
+	}
+	if st.Mode().Perm() != 0o640 {
+		t.Errorf("config mode = %v, want 0640", st.Mode().Perm())
 	}
 	cfg, err := loadConfig(d.cfgPath, os.Stderr)
 	if err != nil {
@@ -413,6 +417,45 @@ func TestServeInstall(t *testing.T) {
 			},
 		},
 		{
+			name: "a change only in the trailing newline prints a diff with the no-newline marker",
+			setup: func(t *testing.T, d *installFixture) {
+				body, err := renderServeUnit(unitValues{"gatekeeper", "gatekeeper", fixtureBinary, d.cfgPath})
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.write(t, d.unitPath, markedFile(strings.TrimSuffix(body, "\n")), 0o644)
+				d.write(t, d.cfgPath, "identity:\n  key_path: /nonexistent/key.pem\n", 0o640)
+			},
+			args: func(*installFixture) []string { return []string{"--binary", fixtureBinary, "--dry-run"} },
+			check: func(t *testing.T, d *installFixture, out string) {
+				if !strings.Contains(out, "would be replaced") || !strings.Contains(out, "\\ No newline at end of file") || !strings.Contains(out, "\n+WantedBy=multi-user.target\n") {
+					t.Errorf("trailing-newline change not shown:\n%s", out)
+				}
+			},
+		},
+		{
+			name: "a quoted ExecStart binary and config with spaces are read whole and kept",
+			setup: func(t *testing.T, d *installFixture) {
+				spaced := filepath.Join(d.dir, "etc dir", "config.yaml")
+				d.write(t, spaced, "identity:\n  key_path: /nonexistent/key.pem\n", 0o640)
+				body, err := renderServeUnit(unitValues{"gatekeeper", "gatekeeper", "/opt/my gk/gatekeeper", spaced})
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.write(t, d.unitPath, markedFile(body+"# older\n"), 0o644)
+			},
+			args: func(*installFixture) []string { return nil },
+			check: func(t *testing.T, d *installFixture, out string) {
+				want := `ExecStart="/opt/my gk/gatekeeper" serve --config "` + filepath.Join(d.dir, "etc dir", "config.yaml") + `"`
+				if got := d.read(t, d.unitPath); !strings.Contains(got, want+"\n") || !isManaged(got) {
+					t.Errorf("unit lost the quoted words, want %s:\n%s", want, got)
+				}
+				if got := splitUnitArgs(`/a\sb "c d" 'e f'\ g`); fmt.Sprint(got) != "[/a b c d e f g]" {
+					t.Errorf("splitUnitArgs = %q", got)
+				}
+			},
+		},
+		{
 			name: "fresh install needs its flags and writes a marked unit",
 			setup: func(t *testing.T, d *installFixture) {
 				d.host.show = map[string]string{"LoadState": "not-found"}
@@ -483,23 +526,84 @@ func TestServeInstall(t *testing.T) {
 }
 
 func TestServeRevert(t *testing.T) {
-	installEdited := func(t *testing.T) *installFixture {
+	// install runs serve-install first. managed starts from a unit serve-install
+	// wrote (so the unit and the config are both replaced); relative names the
+	// config and backup directory relative to a working directory the revert
+	// does not run from.
+	install := func(t *testing.T, managed, relative bool) (*installFixture, string) {
 		d := newInstallFixture(t)
-		d.write(t, d.unitPath, d.edited(t, "gatekeeper", fixtureBinary), 0o644)
+		if managed {
+			d.write(t, d.unitPath, d.managedOld(t), 0o644)
+		} else {
+			d.write(t, d.unitPath, d.edited(t, "gatekeeper", fixtureBinary), 0o644)
+		}
 		d.write(t, d.cfgPath, volatileConfig, 0o640)
-		if out, err := runServeInstallForTest(d, "--binary", fixtureBinary); err != nil {
+		args := []string{"--binary", fixtureBinary}
+		manifest := filepath.Join(d.dir, "etc", serveInstallBackupsDir, d.host.now.Format(backupStamp), manifestName)
+		if relative {
+			prev, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chdir(d.dir); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chdir(prev) })
+			args = append(args, "--config", filepath.Join("etc", "config.yaml"), "--backup-dir", "bk")
+			manifest = filepath.Join(d.dir, "bk", manifestName)
+		}
+		if out, err := runServeInstallForTest(d, args...); err != nil {
 			t.Fatalf("install: %v\n%s", err, out)
 		}
+		if relative {
+			if err := os.Chdir(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+		}
 		d.host.calls = nil
-		return d
+		return d, manifest
 	}
 	cases := []struct {
-		name    string
-		prep    func(t *testing.T, d *installFixture)
-		args    func(manifest string) []string
-		wantErr string
-		check   func(t *testing.T, d *installFixture, out string)
+		name     string
+		managed  bool
+		relative bool
+		prep     func(t *testing.T, d *installFixture)
+		args     func(manifest string) []string
+		wantErr  string
+		check    func(t *testing.T, d *installFixture, out string)
 	}{
+		{
+			name:     "a relative --config and --backup-dir leave an absolute manifest that reverts from another cwd",
+			relative: true,
+			args:     func(m string) []string { return []string{"--manifest", m} },
+			check: func(t *testing.T, d *installFixture, out string) {
+				if d.read(t, d.cfgPath) != d.orig[d.cfgPath] {
+					t.Error("config not restored from another working directory")
+				}
+				var m installManifest
+				raw := d.read(t, filepath.Join(d.dir, "bk", manifestName))
+				if err := json.Unmarshal([]byte(raw), &m); err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range m.Entries {
+					if !filepath.IsAbs(e.Path) || (e.Backup != "" && !filepath.IsAbs(e.Backup)) {
+						t.Errorf("manifest entry has a relative path: %+v", e)
+					}
+				}
+			},
+		},
+		{
+			name:    "a failed restore still reloads after a unit file was restored, and names the path",
+			managed: true,
+			prep:    func(t *testing.T, d *installFixture) { d.host.failWrite = d.cfgPath },
+			args:    func(m string) []string { return []string{"--manifest", m} },
+			wantErr: "config.yaml: disk full",
+			check: func(t *testing.T, d *installFixture, out string) {
+				if d.read(t, d.unitPath) != d.orig[d.unitPath] || d.host.reloads() != 1 {
+					t.Errorf("unit restored = %v, reloads = %d, want restored and 1", d.read(t, d.unitPath) == d.orig[d.unitPath], d.host.reloads())
+				}
+			},
+		},
 		{
 			name: "AC7 restores replaced files, removes created ones, one reload",
 			args: func(m string) []string { return []string{"--manifest", m} },
@@ -543,8 +647,7 @@ func TestServeRevert(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			d := installEdited(t)
-			manifest := manifestOf(t, d)
+			d, manifest := install(t, c.managed, c.relative)
 			if c.prep != nil {
 				c.prep(t, d)
 			}

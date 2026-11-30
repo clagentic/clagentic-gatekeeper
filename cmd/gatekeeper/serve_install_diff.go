@@ -12,12 +12,14 @@ type diffOp struct {
 	text string
 }
 
-// splitLines splits s into lines without their terminators; "" has none.
+// splitLines splits s into lines that keep their terminator, so a last line
+// with no newline, and lines that differ only in line ending, compare unequal.
 func splitLines(s string) []string {
-	if s == "" {
-		return nil
+	lines := strings.SplitAfter(s, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
 	}
-	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	return lines
 }
 
 // lineOps is the line edit script from a to b, from the longest common
@@ -121,7 +123,10 @@ func unifiedDiff(path string, existed bool, before, after string) string {
 		}
 		fmt.Fprintf(&sb, "@@ -%d,%d +%d,%d @@\n", aStart, aLen, bStart, bLen)
 		for _, op := range ops[start:end] {
-			sb.WriteString(string(op.kind) + op.text + "\n")
+			sb.WriteString(string(op.kind) + op.text)
+			if !strings.HasSuffix(op.text, "\n") {
+				sb.WriteString("\n\\ No newline at end of file\n")
+			}
 		}
 	}
 	return sb.String()
