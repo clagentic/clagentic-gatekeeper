@@ -35,16 +35,7 @@ func Run(ctx context.Context, opts Options, out io.Writer) int {
 	// teardown failure on the record before the summary.
 	defer env.Close()
 
-	var all []shape
-	all = append(all, env.issuerShapes()...)
-	all = append(all, env.selfCheckShapes()...)
-	all = append(all, env.hookShapes()...)
-	all = append(all, env.mintShapes()...)
-	all = append(all, env.callerShapes()...)
-	all = append(all, env.runtimeShapes()...)
-	all = append(all, env.runtimeMintShapes()...)
-	all = append(all, env.sandboxShapes()...)
-	all, unmatched := selectShapes(all, opts.Shapes)
+	all, unmatched := selectShapes(env.allShapes(), opts.Shapes)
 	for _, p := range unmatched {
 		rep.Add(Result{Shape: "shape-filter", Status: Fail, Reason: fmt.Sprintf("--shape %q matches no shape", p)})
 	}
@@ -64,6 +55,21 @@ func Run(ctx context.Context, opts Options, out io.Writer) int {
 		rep.Add(Result{Shape: "teardown", Status: Pass})
 	}
 	return finish(ctx, rep)
+}
+
+// allShapes is every shape Run can run, in order. Run and the tests that count
+// shapes both read it, so no list can be left out of an expected count.
+func (e *Env) allShapes() []shape {
+	var all []shape
+	all = append(all, e.issuerShapes()...)
+	all = append(all, e.selfCheckShapes()...)
+	all = append(all, e.hookShapes()...)
+	all = append(all, e.mintShapes()...)
+	all = append(all, e.callerShapes()...)
+	all = append(all, e.runtimeShapes()...)
+	all = append(all, e.runtimeMintShapes()...)
+	all = append(all, e.sandboxShapes()...)
+	return all
 }
 
 // selectShapes keeps the shapes whose name starts with one of prefixes, in their

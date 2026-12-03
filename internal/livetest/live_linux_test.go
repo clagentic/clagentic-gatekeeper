@@ -111,6 +111,17 @@ func leftovers(t *testing.T, parent string) []string {
 	return names
 }
 
+// countPrefix is how many shapes have a name starting with prefix.
+func countPrefix(all []shape, prefix string) int {
+	n := 0
+	for _, s := range all {
+		if strings.HasPrefix(s.name, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
 // A host with no runtime: the issuer and adapter shapes pass, the runtime shapes
 // skip with a reason, and nothing is left behind.
 func TestHostWithoutRuntimeSkipsRuntimeShapesAndPassesTheRest(t *testing.T) {
@@ -135,9 +146,8 @@ func TestHostWithoutRuntimeSkipsRuntimeShapesAndPassesTheRest(t *testing.T) {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
-	// Derived from the shape lists, so adding a shape cannot break the count.
-	e := &Env{}
-	wantRuntime := len(e.runtimeShapes()) + len(e.sandboxShapes())
+	// Counted from the set Run itself runs, so no shape list can be left out.
+	wantRuntime := countPrefix((&Env{}).allShapes(), runtimePrefix)
 	if runtimeShapes != wantRuntime || summary["fail"] != 0 || summary["skip"] != wantRuntime || summary["pass"] < 50 {
 		t.Fatalf("runtime shapes %d (want %d), summary %v\n%s", runtimeShapes, wantRuntime, summary, out.String())
 	}
@@ -290,7 +300,7 @@ func TestWrapperReturnsWrappedExitStatus(t *testing.T) {
 // shapes): the post-merge live-test step runs it.
 func TestShapeSelection(t *testing.T) {
 	e := &Env{}
-	all := append(append(e.hookShapes(), e.runtimeShapes()...), e.sandboxShapes()...)
+	all := e.allShapes()
 	inDefault := false
 	for _, s := range all {
 		inDefault = inDefault || s.name == restartShapeName
@@ -310,12 +320,12 @@ func TestShapeSelection(t *testing.T) {
 		{[]string{"runtime-claude-code/sandbox-worktree"}, 1, 0},
 		{[]string{"runtime-claude-code/sandbox-native-deny-still-wins"}, 1, 0},
 		{[]string{"runtime-claude-code/sandbox-exempt-command"}, 1, 0},
-		{[]string{"runtime-claude-code/sandbox-"}, len(e.sandboxShapes()), 0},
+		{[]string{"runtime-claude-code/sandbox-"}, countPrefix(all, "runtime-claude-code/sandbox-"), 0},
 		{[]string{"runtime-claude-code/sandbox-main", "runtime-claude-code/sandbox-worktree"}, 2, 0},
 		{[]string{"runtime-claude-code/sandbx-main"}, 0, 1},
 		{[]string{"runtime-claude-code/sandbox-main", "nope"}, 1, 1},
-		{[]string{"adapter-claude-code/"}, len(e.hookShapes()) - 1, 0},
-		{[]string{"runtime-"}, len(e.runtimeShapes()) + len(e.sandboxShapes()), 0},
+		{[]string{"adapter-claude-code/"}, countPrefix(all, "adapter-claude-code/"), 0},
+		{[]string{"runtime-"}, countPrefix(all, "runtime-"), 0},
 		{[]string{"hook/serve-restart"}, 1, 0},
 		{[]string{restartShapeName}, 1, 0},
 		{[]string{"hook/serve-restrat"}, 0, 1},
