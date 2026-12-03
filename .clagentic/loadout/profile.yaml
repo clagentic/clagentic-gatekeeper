@@ -13,6 +13,8 @@ confirmed_at: 2026-11-11
 test:
   # go test -json writes the event stream to stdout; no junit file, no extra host binary.
   report_format: go-test-json
+  # The go build cache must be writable inside the run's sandbox; GOCACHE is passed through.
+  cache_env: [GOCACHE]
   full: [go, test, -json, ./...]
   tiers:
     # Race detector over the whole module; run with `test run tier race`.
