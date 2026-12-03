@@ -52,6 +52,18 @@ func (e *Env) sandboxShapes() []shape {
 	return out
 }
 
+// clearEvidence removes files a shape asserts exist after a runtime attempt. A
+// retry starts from none, so a pass needs the command to have run in that attempt
+// and never rests on a file an earlier attempt left.
+func clearEvidence(paths ...string) error {
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // shapeSandboxExempt proves the exempt setting through the real runtime: a bare
 // marker program the layer excludes from the sandbox and the hook is told to
 // leave alone runs outside the sandbox, the same program in a compound runs
@@ -77,6 +89,9 @@ func (e *Env) shapeSandboxExempt(ctx context.Context) error {
 	}
 	var last error
 	for attempt := 1; attempt <= e.opts.RuntimeAttempts; attempt++ {
+		if err := clearEvidence(bare, compound); err != nil {
+			return err
+		}
 		run, err := e.invokeRuntime(ctx, setup, e.sandboxPrompt("main", steps), nil)
 		if err != nil {
 			return err
@@ -288,6 +303,9 @@ func (e *Env) shapeSandbox(ctx context.Context, kind string) error {
 	}
 	var last error
 	for attempt := 1; attempt <= e.opts.RuntimeAttempts; attempt++ {
+		if err := clearEvidence(filepath.Join(setup.work, "made-"+kind), filepath.Join(outside, kind+"-marker")); err != nil {
+			return err
+		}
 		run, err := e.invokeRuntime(ctx, setup, e.sandboxPrompt(kind, steps), nil)
 		if err != nil {
 			return err
