@@ -30,15 +30,21 @@ func ValidateExemptGlob(entry string) error {
 			return refuse("contains a control character")
 		}
 	}
-	if entry[0] == ' ' || entry[len(entry)-1] == ' ' {
-		return refuse("leading or trailing space")
+	// The whole entry is checked against one grammar: words separated by exactly
+	// one space, the last token optionally a lone "*". Splitting on the single
+	// space makes every stray space (leading, trailing, doubled, before the "*")
+	// an empty word.
+	words := strings.Split(entry, " ")
+	if len(words) > 1 && words[len(words)-1] == "*" {
+		words = words[:len(words)-1]
 	}
-	literal := strings.TrimSuffix(entry, " *")
-	if strings.ContainsAny(literal, `*?[]{}\`) {
-		return refuse(`only a single trailing " *" is allowed as a glob`)
-	}
-	if literal == "" || strings.Contains(literal, "  ") {
-		return refuse("not literal words separated by single spaces")
+	for _, w := range words {
+		if w == "" {
+			return refuse("not literal words separated by single spaces")
+		}
+		if strings.ContainsAny(w, `*?[]{}\`) {
+			return refuse(`only a single trailing " *" is allowed as a glob`)
+		}
 	}
 	return nil
 }

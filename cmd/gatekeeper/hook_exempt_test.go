@@ -24,6 +24,12 @@ var malformedExemptGlobs = map[string]string{
 	"question mark":   "a ?",
 	"trailing space":  "a b ",
 	"star not at end": "a * *",
+	"two spaces star": "a  *",
+	"star two spaces": "a *  ",
+	"tab before star": "a\t*",
+	"double space c":  "a b  c *",
+	"star star":       "* *",
+	"star alone lead": " *",
 }
 
 // registeredArgs runs the pre-tool-use-bash command string hooks-install wrote,
