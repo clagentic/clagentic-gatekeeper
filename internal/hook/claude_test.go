@@ -212,6 +212,95 @@ func testUnrewrittenCalls(t *testing.T, allow bool) {
 	}
 }
 
+// An exempt command is exactly one simple command matching a registered glob: it
+// gets no rewrite, no decision and no issuer call. Every other command takes the
+// path it takes with no exempt setting, byte for byte apart from the per-call
+// directory, whether or not allow-rewritten is on.
+func TestExemptCommandIsLeftAloneAndEverythingElseKeepsDelivery(t *testing.T) {
+	globs := []string{"tool sub run *", "tool exact"}
+	exempt := []string{"tool sub run files a/b.py", "tool sub run", "tool exact", "tool sub run 'quoted arg'"}
+	delivered := []string{
+		"tool sub run x && touch y", "tool sub run x; rm z", "tool sub run $(id)", "tool sub runner x",
+		"X=1 tool sub run x", "tool other", "tool exact x", "tool sub run x | cat", "tool sub run x &",
+		"tool sub run x\ntouch y", "tool sub run x > out", "tool sub run x 2>&1", "tool sub run `id`",
+		"(tool sub run x)", " tool sub run x", "tool sub run x # c", "tool sub run \"$HOME\"",
+	}
+	for _, allow := range []bool{false, true} {
+		for _, mode := range []Mode{ModeEnforce, ModeWarn} {
+			h := newHarness(t, mode)
+			h.hook.AllowRewritten, h.hook.ExemptCommands = allow, globs
+			startSession(t, h, "")
+			base := newHarness(t, mode)
+			base.hook.AllowRewritten = allow
+			startSession(t, base, "")
+			before, _ := h.fake.counts()
+			for _, c := range exempt {
+				if res := h.fire(EventPreToolUseBash, bashPayload("", "", c)); len(res.Stdout) != 0 || res.ExitCode != 0 {
+					t.Errorf("allow=%v %s exempt %q: stdout %q exit %d", allow, mode, c, res.Stdout, res.ExitCode)
+				}
+			}
+			if after, _ := h.fake.counts(); after != before {
+				t.Errorf("an exempt command reached the issuer")
+			}
+			for _, c := range delivered {
+				got := h.fire(EventPreToolUseBash, bashPayload("", "", c))
+				want := base.fire(EventPreToolUseBash, bashPayload("", "", c))
+				if mode == ModeWarn {
+					if len(got.Stdout) != 0 || len(want.Stdout) != 0 {
+						t.Errorf("warn mode rewrote %q", c)
+					}
+					continue
+				}
+				gc, _ := rewrittenCommand(t, got)
+				wc, _ := rewrittenCommand(t, want)
+				norm := func(res Result, command string) string {
+					return strings.ReplaceAll(string(res.Stdout), dirOf(t, command), "D")
+				}
+				if norm(got, gc) != norm(want, wc) {
+					t.Errorf("allow=%v %q\n got %s\nwant %s", allow, c, got.Stdout, want.Stdout)
+				}
+			}
+		}
+	}
+}
+
+// The decision name of an exempt call is what warn mode captures for it.
+func TestExemptCommandRecordsItsDecision(t *testing.T) {
+	h := newHarness(t, ModeWarn)
+	h.hook.ExemptCommands = []string{"tool sub run *"}
+	startSession(t, h, "")
+	h.fire(EventPreToolUseBash, bashPayload("", "", "tool sub run x"))
+	raw, _ := os.ReadFile(filepath.Join(h.state, "shapes.jsonl"))
+	if !strings.Contains(string(raw), DecisionExemptCommand) {
+		t.Fatalf("capture %q does not record %q", raw, DecisionExemptCommand)
+	}
+}
+
+// Composed, an exempt command passes the upstream's reply through unchanged for
+// every outcome of the upstream: nothing is added.
+func TestExemptCommandPassesTheUpstreamReplyThrough(t *testing.T) {
+	for name, body := range map[string]string{
+		"allow":   printing(`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`),
+		"ask":     printing(`{"hookSpecificOutput":{"permissionDecision":"ask"}}`),
+		"deny":    printing(`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"no"}}`),
+		"nothing": "true",
+	} {
+		for _, allow := range []bool{false, true} {
+			h := composedHarness(t, ModeEnforce, body)
+			h.hook.AllowRewritten, h.hook.ExemptCommands = allow, []string{"tool sub run *"}
+			res := h.fire(EventPreToolUseBash, bashPayload("", "", "tool sub run x"))
+			want := ""
+			if name != "nothing" {
+				want = strings.TrimSpace(strings.TrimPrefix(body, "printf '%s' '"))
+				want = strings.TrimSuffix(want, "'")
+			}
+			if string(res.Stdout) != want || res.ExitCode != 0 {
+				t.Errorf("%s allow=%v: stdout %q want %q exit %d", name, allow, res.Stdout, want, res.ExitCode)
+			}
+		}
+	}
+}
+
 func TestEveryNonPreToolUseEventPrintsNothing(t *testing.T) {
 	h := newHarness(t, ModeEnforce)
 	startSession(t, h, "example-builder")
