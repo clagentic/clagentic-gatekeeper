@@ -274,6 +274,42 @@ export-prefix allow rule is needed.
   turning the setting on is the builder's decision for the sessions it is
   registered in.
 
+### Exempt commands (`--exempt-command`)
+
+`--exempt-command <glob>` is a setting, **off by default** (no glob), and may be
+given more than once. A Bash call whose whole text is one simple command matching
+a glob is left alone: no rewrite, no `permissionDecision`, no issuer call, empty
+output (composed, the upstream's reply unchanged, nothing added). Warn mode
+records the decision `exempt-command` and rewrites nothing, as it always does.
+
+- Why: a runtime may match its sandbox exclusion list against the command the
+  hook returns, not the one it was given. Measured on Claude Code 2.1.335: a call
+  with a hook allow or a rewrite is matched on its `updatedInput`, so any shell
+  prefix, the delivery statement included, keeps an excluded command from
+  matching, while an unrewritten command matches. Registering the same command
+  prefix here and in the sandbox exclusion list lets that command run outside
+  the sandbox.
+- Glob form: literal words separated by single spaces, then optionally one
+  trailing ` *` (`<word> <word> *`), or an exact command with no `*`. A command
+  matches when it equals the literal words or starts with them and a space. Any
+  other shape (a `*` anywhere else, other glob characters, an empty entry, a
+  leading or trailing space, a control character) is refused: `hooks-install`
+  exits non-zero naming the entry and writes nothing, and the hook exits 1 (never
+  the blocking 2).
+- Only a single simple command is exempt. A compound (`;`, `&&`, `||`, `|`, `&`,
+  a newline), a command substitution, a backtick, a subshell, any redirection or
+  anything the shell grammar the hook reads cannot parse is not exempt and keeps
+  the delivery. A runtime keeps a compound sandboxed as a whole whatever its
+  first word is.
+- An exempt command runs with **no delivered identity**: a program that needs
+  the identity from the environment does not get it from this hook.
+- It is independent of `--allow-rewritten` and `--compose`, and adds no refusal
+  and no permission rule. The runtime's own permission flow decides an exempt
+  command, as it would without the hook.
+- Turn it on: `hooks-install ... --exempt-command '<glob>'` (one flag per glob,
+  written into the `pre-tool-use-bash` command). Turn it off: re-run
+  `hooks-install` without the flag, or `--remove`.
+
 ### Read-only commands are not rewritten
 
 The leading `export` statement makes every command it is put in front of a
@@ -426,7 +462,8 @@ code is still the upstream's). Details:
 ```
 gatekeeper hooks-install --runtime claude-code --settings <path> --socket <path> \
     [--state-dir <dir>] [--mode warn|enforce] [--origin <o>] [--refresh-below 30m] \
-    [--compose <path>] [--allow-rewritten] [--binary <path>] [--dry-run]
+    [--compose <path>] [--allow-rewritten] [--exempt-command <glob>]... \
+    [--binary <path>] [--dry-run]
 gatekeeper hooks-install --runtime claude-code --settings <path> --remove
 ```
 

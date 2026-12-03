@@ -48,7 +48,67 @@ func (e *Env) sandboxShapes() []shape {
 		out = append(out, shape{name: sandboxPrefix + kind, run: func(ctx context.Context) error { return e.shapeSandbox(ctx, kind) }})
 	}
 	out = append(out, shape{name: sandboxPrefix + "native-deny-still-wins", run: e.shapeSandboxDeny})
+	out = append(out, shape{name: sandboxPrefix + "exempt-command", run: e.shapeSandboxExempt})
 	return out
+}
+
+// shapeSandboxExempt proves the exempt setting through the real runtime: a bare
+// marker program the layer excludes from the sandbox and the hook is told to
+// leave alone runs outside the sandbox, the same program in a compound runs
+// sandboxed whole, and a command that is not exempt is still rewritten, runs
+// sandboxed and resolves its identity. The marker takes an optional path to
+// create, so one program shows both sides.
+func (e *Env) shapeSandboxExempt(ctx context.Context) error {
+	marker := filepath.Join(e.Dir, "exempt-marker.sh")
+	if err := os.WriteFile(marker, []byte("#!/bin/sh\nif [ -n \"$1\" ]; then touch \"$1\"; fi\nexit 0\n"), 0o755); err != nil {
+		return err
+	}
+	glob := marker + " *"
+	setup, outside, err := e.sandboxSetupWith(ctx, "exempt", glob, []string{glob})
+	if err != nil {
+		return err
+	}
+	bare := filepath.Join(outside, "exempt-bare")
+	compound := filepath.Join(outside, "exempt-compound")
+	steps := []string{
+		marker + " " + bare,
+		marker + " && touch " + compound,
+		printenvCommand,
+	}
+	var last error
+	for attempt := 1; attempt <= e.opts.RuntimeAttempts; attempt++ {
+		run, err := e.invokeRuntime(ctx, setup, e.sandboxPrompt("main", steps), nil)
+		if err != nil {
+			return err
+		}
+		texts := toolResults(run.stream)
+		seen := resultExcerpt(texts)
+		if len(run.denials) > 0 {
+			return fmt.Errorf("a permission prompt was raised: %.300s; tool results: %s", strings.Join(run.denials, " | "), seen)
+		}
+		if _, err := os.Stat(compound); err == nil {
+			return errors.New("the compound ran outside the sandbox: the exempt command's compound was not kept sandboxed")
+		}
+		if _, err := os.Stat(bare); err != nil {
+			last = retryable{fmt.Errorf("the bare exempt command did not write outside the sandbox: %v; tool results: %s", err, seen)}
+			continue
+		}
+		writeErr := outsideWriteFailure(texts, "exempt-compound")
+		if writeErr == "" {
+			last = retryable{fmt.Errorf("the compound's outside write did not fail with a sandbox error in a tool result; tool results: %s", seen)}
+			continue
+		}
+		if err := e.expectDirs(&runtimeRun{dirs: e.printedDirs(texts)}, 1); err != nil {
+			last = fmt.Errorf("%v; tool results: %s", err, seen)
+			var again retryable
+			if errors.As(err, &again) {
+				continue
+			}
+			return last
+		}
+		return passNote{"bare exempt command wrote outside the sandbox; compound failed with: " + writeErr}
+	}
+	return last
 }
 
 // sandboxSetup writes an isolated settings file for one shape: hooks-install with
@@ -56,6 +116,17 @@ func (e *Env) sandboxShapes() []shape {
 // credential the sandbox denies reading, and a sibling directory outside the
 // sandbox write roots.
 func (e *Env) sandboxSetup(ctx context.Context, name string, deny ...string) (*runtimeSetup, string, error) {
+	return e.sandboxSetupWith(ctx, name, unmatchedExempt, nil, deny...)
+}
+
+// unmatchedExempt is the exempt glob the shapes that do not test the setting
+// register: the setting is on, and no command of theirs matches it, so they show
+// the setting leaves every other call as it was.
+const unmatchedExempt = "gatekeeper-livetest-unmatched *"
+
+// sandboxSetupWith is sandboxSetup with the exempt glob the hook is registered
+// with and the commands the layer's sandbox excludes and its allow rules name.
+func (e *Env) sandboxSetupWith(ctx context.Context, name, exempt string, excluded []string, deny ...string) (*runtimeSetup, string, error) {
 	if e.opts.NoRuntime {
 		return nil, "", skipf("runtime shapes were turned off by the caller")
 	}
@@ -96,7 +167,7 @@ func (e *Env) sandboxSetup(ctx context.Context, name string, deny ...string) (*r
 	}
 	settings := filepath.Join(root, "settings.json")
 	res, err := e.gk(ctx, runOpts{}, "hooks-install", "--runtime", "claude-code", "--settings", settings,
-		"--socket", e.Sock, "--state-dir", filepath.Join(root, "state"), "--mode", "enforce", "--binary", e.Bin, "--allow-rewritten")
+		"--socket", e.Sock, "--state-dir", filepath.Join(root, "state"), "--mode", "enforce", "--binary", e.Bin, "--allow-rewritten", "--exempt-command", exempt)
 	if err != nil {
 		return nil, "", err
 	}
@@ -121,9 +192,23 @@ func (e *Env) sandboxSetup(ctx context.Context, name string, deny ...string) (*r
 	if e.opts.NestedSandbox {
 		sandbox["enableWeakerNestedSandbox"] = true
 	}
-	doc["sandbox"] = sandbox
+	// An excluded command leaves the sandbox and goes through the runtime's own
+	// permission flow, so the layer allows exactly what it excludes.
+	permissions := map[string]any{}
+	if len(excluded) > 0 {
+		sandbox["excludedCommands"] = excluded
+		allow := make([]string, 0, len(excluded))
+		for _, c := range excluded {
+			allow = append(allow, "Bash("+c+")")
+		}
+		permissions["allow"] = allow
+	}
 	if len(deny) > 0 {
-		doc["permissions"] = map[string]any{"deny": deny}
+		permissions["deny"] = deny
+	}
+	doc["sandbox"] = sandbox
+	if len(permissions) > 0 {
+		doc["permissions"] = permissions
 	}
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
