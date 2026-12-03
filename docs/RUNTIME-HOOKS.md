@@ -310,6 +310,45 @@ records the decision `exempt-command` and rewrites nothing, as it always does.
   written into the `pre-tool-use-bash` command). Turn it off: re-run
   `hooks-install` without the flag, or `--remove`.
 
+#### Argument template (`--exempt-command-arg`)
+
+`--exempt-command-arg '<glob> <template>'` is a second setting, **off by
+default**, that pairs one `--exempt-command` glob with a template. For an exempt
+call whose glob has a template, the hook appends one argument to the command: the
+template with `{dir}` replaced by the call's own delivery directory, the one an
+unexempt call would get in its `export` statement (the session's directory for the
+session's own call, the spawned agent's own directory for that agent's call). The
+call is otherwise untouched, and nothing goes in front of it.
+
+- Why an argument and not a prefix: a runtime matches its sandbox exclusion
+  against the command the hook returns. Measured on Claude Code 2.1.335, any
+  shell prefix defeats the match and an argument appended after the excluded
+  command keeps it. The call therefore still runs outside the sandbox and still
+  carries its caller's identity, which a bare exempt call does not.
+- The receiving program must accept that argument; the hook cannot know whether
+  it does.
+- The value is the glob, one space, then the template; the last space is the
+  boundary (a template holds no space), so a glob with spaces is unambiguous.
+  `--exempt-command-arg 'tool run * --dir={dir}'` pairs the glob `tool run *`
+  with `--dir={dir}`.
+- Template form: one shell word with exactly one `{dir}` and otherwise only
+  `[A-Za-z0-9._=/-]`. The glob must be one of the `--exempt-command` globs, and a
+  glob has at most one template. Anything else is refused: `hooks-install` exits
+  non-zero naming the entry and writes nothing, and the hook exits 1.
+- No append, and the call keeps the exempt outcome above, when the command
+  already carries the argument (a word equal to the template's text before
+  `{dir}`, or, when that text ends in `=`, equal to it without the `=` or
+  starting with it), when it has a bare `--` word, or when the call has no usable
+  identity (no session record, an expired one, an unusable directory).
+- Under `--allow-rewritten` the appended call carries `permissionDecision allow`,
+  as every rewrite does; without it the reply carries `updatedInput` alone.
+  Composed, the upstream's reply is kept and the append merged as a rewrite is
+  (an upstream ask or deny passes through). Warn mode records `would-append` and
+  appends nothing; an enforce-mode append records `exempt-appended`.
+- Turn it on: `hooks-install ... --exempt-command '<glob>' --exempt-command-arg
+  '<glob> <template>'`. Turn it off: re-run `hooks-install` without the flag, or
+  `--remove`.
+
 ### Read-only commands are not rewritten
 
 The leading `export` statement makes every command it is put in front of a
@@ -463,6 +502,7 @@ code is still the upstream's). Details:
 gatekeeper hooks-install --runtime claude-code --settings <path> --socket <path> \
     [--state-dir <dir>] [--mode warn|enforce] [--origin <o>] [--refresh-below 30m] \
     [--compose <path>] [--allow-rewritten] [--exempt-command <glob>]... \
+    [--exempt-command-arg '<glob> <template>']... \
     [--binary <path>] [--dry-run]
 gatekeeper hooks-install --runtime claude-code --settings <path> --remove
 ```

@@ -96,6 +96,11 @@ type ClaudeCode struct {
 	// rewritten command. Fixed at registration, never read from a payload; empty
 	// by default.
 	ExemptCommands []string
+	// ExemptTemplates pair an exempt glob with an argument template (see
+	// ValidateExemptTemplate): an exempt call whose glob has one gets the rendered
+	// template appended. Fixed at registration, never read from a payload; empty
+	// by default.
+	ExemptTemplates []ExemptTemplate
 	// UpstreamTimeout is the budget the composed hook gets: the timeout the
 	// registration gives it, so a slow upstream is cut off exactly where the
 	// runtime would have cut it off alone. Zero means DefaultUpstreamTimeout.
@@ -464,8 +469,8 @@ func (h *ClaudeCode) preToolUseBash(p Payload) (Result, string, error) {
 // prefix returns the command with the delivery statement in front, or "" when no
 // rewrite applies. In warn mode it never rewrites.
 func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision string, err error) {
-	if exemptMatch(h.ExemptCommands, command) {
-		return "", DecisionExemptCommand, nil
+	if matched, tmpl := exemptMatch(h.ExemptCommands, h.ExemptTemplates, command); matched {
+		return h.exemptAppend(p, command, tmpl)
 	}
 	if AlreadyDelivers(command) {
 		return "", "already-delivered", nil
@@ -476,43 +481,9 @@ func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision stri
 	if CannotUseIdentity(command) {
 		return "", "identity-not-needed", nil
 	}
-	var rec Record
-	re := &sessionReissue{}
-	if p.AgentID != "" {
-		var d string
-		rec, d, err = h.ensureAgent(p, re)
-		if err != nil {
-			return "", d, err
-		}
-	} else {
-		// agent_id is present on every subagent call and absent on the session's
-		// own, whatever children are running (docs/RUNTIME-HOOKS.md, capture
-		// provenance), so a call without one is the session's. A session's own
-		// agent_type is the one its SessionStart carried; a call claiming another
-		// type is not that session's, so it gets no identity. Child liveness is not
-		// consulted: it cannot be known from a record that expires.
-		sess, ok, getErr := h.Store.Get(p.SessionID, "")
-		if getErr != nil || !ok {
-			return "", "no-session", getErr
-		}
-		if p.AgentType != "" && p.AgentType != sess.StartAgentType {
-			return "", "agentless-type-mismatch", nil
-		}
-		rec = sess
-		if missing(dirUsable(rec.Dir)) {
-			var d string
-			if rec, d, err = h.reissueSession(p.SessionID, sess, re); errors.Is(err, errExpired) {
-				return "", d, nil
-			} else if err != nil {
-				return "", d, err
-			}
-		}
-	}
-	if rec.ExpiresAt <= h.now().Unix() {
-		return "", "expired", nil
-	}
-	if err := dirUsable(rec.Dir); err != nil {
-		return "", "dir-unusable", err
+	rec, ok, d, err := h.callRecord(p)
+	if !ok {
+		return "", d, err
 	}
 	stmt, err := ExportStatement(rec.Dir)
 	if err != nil {
@@ -522,6 +493,51 @@ func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision stri
 		return "", "would-deliver", nil
 	}
 	return stmt + command, "delivered", nil
+}
+
+// callRecord resolves the record whose directory the call carries: the agent's
+// own for a call with an agent_id, the session's otherwise, with the reissue and
+// expiry handling of both. ok is false when no usable directory results, with the
+// decision and error that say why.
+func (h *ClaudeCode) callRecord(p Payload) (rec Record, ok bool, decision string, err error) {
+	re := &sessionReissue{}
+	if p.AgentID != "" {
+		var d string
+		rec, d, err = h.ensureAgent(p, re)
+		if err != nil {
+			return Record{}, false, d, err
+		}
+	} else {
+		// agent_id is present on every subagent call and absent on the session's
+		// own, whatever children are running (docs/RUNTIME-HOOKS.md, capture
+		// provenance), so a call without one is the session's. A session's own
+		// agent_type is the one its SessionStart carried; a call claiming another
+		// type is not that session's, so it gets no identity. Child liveness is not
+		// consulted: it cannot be known from a record that expires.
+		sess, found, getErr := h.Store.Get(p.SessionID, "")
+		if getErr != nil || !found {
+			return Record{}, false, "no-session", getErr
+		}
+		if p.AgentType != "" && p.AgentType != sess.StartAgentType {
+			return Record{}, false, "agentless-type-mismatch", nil
+		}
+		rec = sess
+		if missing(dirUsable(rec.Dir)) {
+			var d string
+			if rec, d, err = h.reissueSession(p.SessionID, sess, re); errors.Is(err, errExpired) {
+				return Record{}, false, d, nil
+			} else if err != nil {
+				return Record{}, false, d, err
+			}
+		}
+	}
+	if rec.ExpiresAt <= h.now().Unix() {
+		return Record{}, false, "expired", nil
+	}
+	if err := dirUsable(rec.Dir); err != nil {
+		return Record{}, false, "dir-unusable", err
+	}
+	return rec, true, "", nil
 }
 
 // mergeRewrite builds the PreToolUse reply for a rewritten call from reply, the
