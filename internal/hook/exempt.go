@@ -2,6 +2,8 @@ package hook
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -76,30 +78,187 @@ func (g *ExemptGlobs) Set(entry string) error {
 	return nil
 }
 
+// ExemptCommandArgFlag is the pre-tool-use-bash flag, and the hooks-install flag,
+// that pair one exempt glob with an argument template. Its value is the glob, one
+// space, then the template: a template holds no space, so the last space of the
+// value is the one boundary, whatever spaces the glob has. It may be given more
+// than once, at most once per glob.
+const ExemptCommandArgFlag = "--exempt-command-arg"
+
+// DecisionExemptAppended is the decision recorded for an exempt call that got its
+// glob's argument template appended.
+const DecisionExemptAppended = "exempt-appended"
+
+// DecisionWouldAppend is what warn mode records for the same call; nothing is
+// appended.
+const DecisionWouldAppend = "would-append"
+
+// dirPlaceholder is the one token of a template that stands for the delivery
+// directory.
+const dirPlaceholder = "{dir}"
+
+// ExemptTemplate pairs an exempt glob with the argument appended to a call that
+// glob matches.
+type ExemptTemplate struct {
+	Glob     string
+	Template string
+}
+
+// templateGrammar is the closed form of a template: one shell word, one
+// placeholder, and no character a shell or a glob reads as syntax.
+var templateGrammar = regexp.MustCompile(`^[A-Za-z0-9._=/-]*\{dir\}[A-Za-z0-9._=/-]*$`)
+
+// ValidateExemptTemplate refuses a template that is not one shell word with
+// exactly one "{dir}" placeholder and otherwise only [A-Za-z0-9._=/-].
+func ValidateExemptTemplate(glob, template string) error {
+	if !templateGrammar.MatchString(template) {
+		return fmt.Errorf("exempt command argument for %q: template %q must be one word with exactly one %s and otherwise only [A-Za-z0-9._=/-]", glob, template, dirPlaceholder)
+	}
+	return nil
+}
+
+// ValidateExemptTemplates checks a registration's templates against its exempt
+// globs: each template is well formed, its glob is one of the exempt globs, and no
+// glob has two.
+func ValidateExemptTemplates(globs []string, templates []ExemptTemplate) error {
+	seen := map[string]bool{}
+	for _, t := range templates {
+		if err := ValidateExemptTemplate(t.Glob, t.Template); err != nil {
+			return err
+		}
+		if !slices.Contains(globs, t.Glob) {
+			return fmt.Errorf("exempt command argument for %q: the glob is not one of the --exempt-command entries", t.Glob)
+		}
+		if seen[t.Glob] {
+			return fmt.Errorf("exempt command argument for %q: a second template for the same glob", t.Glob)
+		}
+		seen[t.Glob] = true
+	}
+	return nil
+}
+
+// ExemptTemplateArgs is a repeatable flag value that parses each "glob template"
+// pair as it is set. Whether the glob is an exempt glob is checked once every flag
+// is known, by ValidateExemptTemplates.
+type ExemptTemplateArgs struct {
+	List []ExemptTemplate
+	// Err is the first entry Set refused, as ExemptGlobs.Err is.
+	Err error
+}
+
+func (a *ExemptTemplateArgs) String() string {
+	if a == nil {
+		return ""
+	}
+	parts := make([]string, len(a.List))
+	for i, t := range a.List {
+		parts[i] = t.Glob + " " + t.Template
+	}
+	return strings.Join(parts, ", ")
+}
+
+// Set adds one pair, or refuses it.
+func (a *ExemptTemplateArgs) Set(value string) error {
+	err := func() error {
+		i := strings.LastIndexByte(value, ' ')
+		if i < 0 {
+			return fmt.Errorf("exempt command argument %q: want '<glob> <template>'", value)
+		}
+		glob, template := value[:i], value[i+1:]
+		if err := ValidateExemptGlob(glob); err != nil {
+			return err
+		}
+		if err := ValidateExemptTemplate(glob, template); err != nil {
+			return err
+		}
+		for _, t := range a.List {
+			if t.Glob == glob {
+				return fmt.Errorf("exempt command argument for %q: a second template for the same glob", glob)
+			}
+		}
+		a.List = append(a.List, ExemptTemplate{Glob: glob, Template: template})
+		return nil
+	}()
+	if err != nil && a.Err == nil {
+		a.Err = err
+	}
+	return err
+}
+
 // exemptMatch reports whether command is exactly one simple command that an
-// entry of globs matches. Any doubt is false, so the call keeps the delivery:
+// entry of globs matches, and the template of the first matching glob that has
+// one ("" when none). Any doubt is false, so the call keeps the delivery:
 // a compound or a command the grammar cannot parse is never exempt, because a
 // runtime keeps a compound sandboxed whatever its first word is.
-func exemptMatch(globs []string, command string) bool {
+func exemptMatch(globs []string, templates []ExemptTemplate, command string) (bool, string) {
 	if len(globs) == 0 {
-		return false
+		return false, ""
 	}
 	segments, ok := splitSimpleCommands(command)
 	if !ok || len(segments) != 1 {
-		return false
+		return false, ""
 	}
 	// The grammar tolerates the discard redirections for the read-only class; an
 	// exempt command carries no redirection at all.
 	for _, r := range discardRedirects {
 		if strings.Contains(command, r) {
-			return false
+			return false, ""
 		}
 	}
+	matched := false
 	for _, g := range globs {
 		prefix, isPrefix := strings.CutSuffix(g, " *")
-		if command == prefix || (isPrefix && strings.HasPrefix(command, prefix+" ")) {
+		if command != prefix && !(isPrefix && strings.HasPrefix(command, prefix+" ")) {
+			continue
+		}
+		matched = true
+		for _, t := range templates {
+			if t.Glob == g {
+				return true, t.Template
+			}
+		}
+	}
+	return matched, ""
+}
+
+// templateApplied reports whether command already carries the argument the
+// template would add, or a bare "--" after which an appended word would be an
+// operand: the literal text before the placeholder, as a word of its own or (when
+// it ends in "=") followed by anything, or that text without the "=" as a word.
+func templateApplied(template, command string) bool {
+	lead, _, _ := strings.Cut(template, dirPlaceholder)
+	name := strings.TrimSuffix(lead, "=")
+	for _, w := range strings.Fields(command) {
+		w = strings.TrimLeft(w, `"'`)
+		if w == "--" {
+			return true
+		}
+		if lead == "" {
+			continue
+		}
+		if w == lead || (name != lead && (w == name || strings.HasPrefix(w, lead))) {
 			return true
 		}
 	}
 	return false
+}
+
+// exemptAppend is the outcome of a call that matched an exempt glob. Without a
+// template, or when the command already carries the argument, or when the call has
+// no usable directory, it is left alone as the exempt setting always leaves it.
+// Otherwise the template, rendered with the call's own directory, goes after the
+// command: an argument keeps the call matching a runtime's sandbox exclusion that
+// a prefix would defeat. Warn mode records that it would and appends nothing.
+func (h *ClaudeCode) exemptAppend(p Payload, command, template string) (string, string, error) {
+	if template == "" || templateApplied(template, command) {
+		return "", DecisionExemptCommand, nil
+	}
+	rec, ok, _, err := h.callRecord(p)
+	if err != nil || !ok || CheckDeliverable(rec.Dir) != nil {
+		return "", DecisionExemptCommand, nil
+	}
+	if h.Mode != ModeEnforce {
+		return "", DecisionWouldAppend, nil
+	}
+	return command + " " + strings.Replace(template, dirPlaceholder, rec.Dir, 1), DecisionExemptAppended, nil
 }

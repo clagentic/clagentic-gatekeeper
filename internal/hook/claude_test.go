@@ -301,6 +301,100 @@ func TestExemptCommandPassesTheUpstreamReplyThrough(t *testing.T) {
 	}
 }
 
+var pushTemplates = []ExemptTemplate{{Glob: "tool push *", Template: "--identity-dir={dir}"}}
+
+// An exempt call whose glob has a template gets the template appended, rendered
+// with the caller's own directory (the session's, or the spawned agent's own), and
+// nothing in front. A call that already carries the argument, a bare "--", a
+// compound, or no usable identity takes the path it took without a template.
+func TestExemptTemplateAppendsTheCallersOwnDirectory(t *testing.T) {
+	h := newHarness(t, ModeEnforce)
+	h.hook.AllowRewritten, h.hook.ExemptCommands, h.hook.ExemptTemplates = true, []string{"tool push *", "tool other"}, pushTemplates
+	startSession(t, h, "")
+	startAgent(t, h, "agent-one", "example-builder")
+	callerDir := func(agentID, agentType string) string {
+		return dirOf(t, mustCommand(t, h.fire(EventPreToolUseBash, bashPayload(agentID, agentType, programCommand))))
+	}
+	sessionDir, agentDir := callerDir("", ""), callerDir("agent-one", "example-builder")
+	if sessionDir == agentDir {
+		t.Fatalf("the session and the agent share %q", sessionDir)
+	}
+	for _, c := range []struct{ agentID, agentType, dir string }{{"", "", sessionDir}, {"agent-one", "example-builder", agentDir}} {
+		res := h.fire(EventPreToolUseBash, bashPayload(c.agentID, c.agentType, "tool push --x"))
+		want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",` +
+			`"updatedInput":{"command":"tool push --x --identity-dir=` + c.dir + `","description":"d","run_in_background":false,"timeout":60000}}}`
+		if string(res.Stdout) != want {
+			t.Errorf("agent %q reply\n got %s\nwant %s", c.agentID, res.Stdout, want)
+		}
+	}
+	for _, command := range []string{
+		"tool push --identity-dir=/a", "tool push --identity-dir /a", "tool push -- x", "tool push \"--identity-dir=/a\"",
+		"tool other",
+	} {
+		if res := h.fire(EventPreToolUseBash, bashPayload("", "", command)); len(res.Stdout) != 0 || res.ExitCode != 0 {
+			t.Errorf("%q: stdout %q exit %d", command, res.Stdout, res.ExitCode)
+		}
+	}
+	// The compound keeps today's delivery.
+	if got := mustCommand(t, h.fire(EventPreToolUseBash, bashPayload("", "", "tool push --x && touch y"))); got != "export "+EnvDir+"="+sessionDir+"; tool push --x && touch y" {
+		t.Errorf("compound: %q", got)
+	}
+	// No usable identity: an unknown session, an expired record.
+	other := bashPayload("", "", "tool push --x")
+	other["session_id"] = "sess-none"
+	if res := h.fire(EventPreToolUseBash, other); len(res.Stdout) != 0 {
+		t.Errorf("no session: %q", res.Stdout)
+	}
+	h.hook.Now = func() time.Time { return time.Now().Add(1000 * time.Hour) }
+	if res := h.fire(EventPreToolUseBash, bashPayload("", "", "tool push --x")); len(res.Stdout) != 0 {
+		t.Errorf("expired: %q", res.Stdout)
+	}
+}
+
+func mustCommand(t *testing.T, res Result) string {
+	t.Helper()
+	command, _ := rewrittenCommand(t, res)
+	return command
+}
+
+// Warn mode records that it would append and appends nothing; composed, the
+// append is merged as a rewrite is, and an upstream ask or deny passes through.
+func TestExemptTemplateInWarnAndComposedModes(t *testing.T) {
+	w := newHarness(t, ModeWarn)
+	w.hook.ExemptCommands, w.hook.ExemptTemplates = []string{"tool push *"}, pushTemplates
+	startSession(t, w, "")
+	if res := w.fire(EventPreToolUseBash, bashPayload("", "", "tool push --x")); len(res.Stdout) != 0 {
+		t.Errorf("warn mode printed %q", res.Stdout)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(w.state, "shapes.jsonl")); !strings.Contains(string(raw), DecisionWouldAppend) {
+		t.Errorf("capture %q does not record %q", raw, DecisionWouldAppend)
+	}
+
+	for name, c := range map[string]struct{ body, decision string }{
+		"allow":   {printing(`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`), "allow"},
+		"nothing": {"true", ""},
+		"ask":     {printing(`{"hookSpecificOutput":{"permissionDecision":"ask"}}`), "pass"},
+		"deny":    {printing(`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"no"}}`), "pass"},
+	} {
+		h := composedHarness(t, ModeEnforce, c.body)
+		h.hook.ExemptCommands, h.hook.ExemptTemplates = []string{"tool push *"}, pushTemplates
+		res := h.fire(EventPreToolUseBash, bashPayload("", "", "tool push --x"))
+		if c.decision == "pass" {
+			if want := strings.TrimSuffix(strings.TrimPrefix(c.body, "printf '%s' '"), "'"); string(res.Stdout) != want {
+				t.Errorf("%s: stdout %q want %q", name, res.Stdout, want)
+			}
+			continue
+		}
+		command, out := rewrittenCommand(t, res)
+		if !strings.HasPrefix(command, "tool push --x --identity-dir=/") || strings.Contains(command, "export ") {
+			t.Errorf("%s: command %q", name, command)
+		}
+		if got, _ := out["hookSpecificOutput"].(map[string]any)["permissionDecision"].(string); got != c.decision {
+			t.Errorf("%s: decision %q want %q", name, got, c.decision)
+		}
+	}
+}
+
 func TestEveryNonPreToolUseEventPrintsNothing(t *testing.T) {
 	h := newHarness(t, ModeEnforce)
 	startSession(t, h, "example-builder")
