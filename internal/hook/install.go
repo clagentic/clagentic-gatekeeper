@@ -36,6 +36,8 @@ type Install struct {
 	// then carries permissionDecision allow, so no export-prefix allow rule is
 	// registered. Meant only for sessions that run under the runtime's sandbox.
 	AllowRewritten bool
+	// ExemptCommands is passed to pre-tool-use-bash, one --exempt-command each.
+	ExemptCommands []string
 	// TimeoutSeconds is the runtime-side timeout of every hook; the hook itself
 	// gives up sooner. For the composed pre-tool-use-bash entry it is the budget
 	// the composed hook gets, the timeout it had when registered alone, and the
@@ -102,6 +104,11 @@ func (in Install) Validate() error {
 	if in.TimeoutSeconds <= 0 {
 		return errors.New("the hook timeout must be positive")
 	}
+	for _, g := range in.ExemptCommands {
+		if err := ValidateExemptGlob(g); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -127,6 +134,9 @@ func (in Install) Command(event string) string {
 	case EventPreToolUseBash:
 		if in.AllowRewritten {
 			parts = append(parts, AllowRewrittenFlag)
+		}
+		for _, g := range in.ExemptCommands {
+			parts = append(parts, ExemptCommandFlag, shellQuote(g))
 		}
 	}
 	return strings.Join(parts, " ")

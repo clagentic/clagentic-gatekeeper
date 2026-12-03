@@ -156,12 +156,16 @@ type claudeCodeFlags struct {
 	upstreamTimeout *string
 	timeout         *time.Duration
 	allowRewritten  *bool
+	exempt          *hook.ExemptGlobs
 }
 
 func newClaudeCodeFlags(event string, out io.Writer) *claudeCodeFlags {
 	fs := flag.NewFlagSet("hook claude-code "+event, flag.ContinueOnError)
 	fs.SetOutput(out)
+	exempt := &hook.ExemptGlobs{}
+	fs.Var(exempt, "exempt-command", "pre-tool-use-bash: a command glob ('<word> ... *' or an exact command) whose single simple command is left unrewritten and gets no delivered identity; repeatable (default none)")
 	return &claudeCodeFlags{
+		exempt:          exempt,
 		fs:              fs,
 		socket:          fs.String("socket", "", "issuer unix socket (required unless --config names one)"),
 		cfgPath:         fs.String("config", "", "config file whose identity.socket_path names the socket"),
@@ -290,7 +294,14 @@ func serveClaudeCode(args []string, stdin io.Reader, stderr io.Writer) (hook.Res
 		if !errors.Is(err, flag.ErrHelp) {
 			failOpen(diag, hook.Log{}, event, "flags: %v", err)
 		}
-		return fallback(), hook.Log{}, event
+		res := fallback()
+		// A refused exempt entry is a registration error, not a runtime fault: exit 1
+		// (a non-blocking error to the runtime) so it is seen. A composed upstream's
+		// verdict is never replaced.
+		if f.exempt.Err != nil && !composing {
+			res.ExitCode = 1
+		}
+		return res, hook.Log{}, event
 	}
 	if !composing && event == hook.EventPreToolUseBash && *compose != "" {
 		runUpstream(*compose, parseBudget(*upstreamTimeout))
@@ -335,6 +346,7 @@ func serveClaudeCode(args []string, stdin io.Reader, stderr io.Writer) (hook.Res
 		Store: hook.Store{Root: root},
 		Mode:  mode, Origin: *origin, RefreshBelow: *refresh,
 		AllowRewritten: *f.allowRewritten && event == hook.EventPreToolUseBash,
+		ExemptCommands: f.exempt.List,
 		Log:            log, Capture: capture,
 		HookPID: os.Getpid(),
 	}
@@ -432,6 +444,8 @@ func runHooksInstall(args []string, stdout io.Writer) error {
 	refresh := fs.Duration("refresh-below", defaultRefreshBelow, "refresh the session assertion below this remaining lifetime (0 disables)")
 	compose := fs.String("compose", "", "absolute path of another Bash-rewriting hook to compose on pre-tool-use-bash")
 	allowRewritten := fs.Bool("allow-rewritten", false, "register pre-tool-use-bash so a rewritten call carries permissionDecision allow, and add no export-prefix allow rule; only for sessions under the runtime's sandbox (default off)")
+	exempt := &hook.ExemptGlobs{}
+	fs.Var(exempt, "exempt-command", "register pre-tool-use-bash to leave a single simple command matching this glob ('<word> ... *' or an exact command) unrewritten, with no delivered identity; repeatable (default none)")
 	binary := fs.String("binary", "", "absolute path of the gatekeeper binary (default: this binary)")
 	timeoutSeconds := fs.Int("timeout", defaultHookTimeoutSeconds, "runtime-side timeout in seconds for each hook; with --compose it is the budget of the composed hook (the timeout it has registered alone), and the composed entry's own timeout is that plus allowance for gatekeeper's part")
 	remove := fs.Bool("remove", false, "unregister the hooks (the rollback); other settings are untouched")
@@ -469,7 +483,8 @@ func runHooksInstall(args []string, stdout io.Writer) error {
 		}
 		in = &hook.Install{
 			Binary: bin, Socket: sock, StateDir: state, Mode: mode, Origin: *origin,
-			RefreshBelow: *refresh, Compose: *compose, AllowRewritten: *allowRewritten, TimeoutSeconds: *timeoutSeconds,
+			RefreshBelow: *refresh, Compose: *compose, AllowRewritten: *allowRewritten,
+			ExemptCommands: exempt.List, TimeoutSeconds: *timeoutSeconds,
 		}
 		if err := in.Validate(); err != nil {
 			return err
