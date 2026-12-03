@@ -176,6 +176,10 @@ it never passes unsandboxed.
 | `runtime-claude-code/sandbox-background` | The same for a background subagent. |
 | `runtime-claude-code/sandbox-worktree` | The same for a worktree-isolated subagent. |
 | `runtime-claude-code/sandbox-native-deny-still-wins` | A command matched by a native `permissions.deny` rule is denied and does not run, though the hook allows its rewrite. |
+| `runtime-claude-code/sandbox-exempt-command` | With a marker program in both `sandbox.excludedCommands` and `--exempt-command`: the bare marker writes outside the sandbox write roots; the marker in a compound (`<marker> && touch <path>`) runs sandboxed and the touch fails with the sandbox's error; a command that is not exempt is rewritten and its delivery directory verifies. No permission denial. |
+
+Every other sandboxed shape registers the hook with an exempt glob none of its
+commands match, so each also shows the setting leaves other calls as they were.
 
 The sandboxed shapes rest their evidence on tool results, not on the model's
 reply or the rewrite a tool call carries. A delivery directory counts when a

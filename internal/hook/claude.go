@@ -91,6 +91,11 @@ type ClaudeCode struct {
 	// the runtime's sandbox, fixed at registration and never read from a payload.
 	// Off (the default), the reply carries no decision, as it always has.
 	AllowRewritten bool
+	// ExemptCommands are command globs (see ValidateExemptGlob) whose calls are
+	// left unrewritten, for runtimes that match a sandbox exclusion against the
+	// rewritten command. Fixed at registration, never read from a payload; empty
+	// by default.
+	ExemptCommands []string
 	// UpstreamTimeout is the budget the composed hook gets: the timeout the
 	// registration gives it, so a slow upstream is cut off exactly where the
 	// runtime would have cut it off alone. Zero means DefaultUpstreamTimeout.
@@ -459,6 +464,9 @@ func (h *ClaudeCode) preToolUseBash(p Payload) (Result, string, error) {
 // prefix returns the command with the delivery statement in front, or "" when no
 // rewrite applies. In warn mode it never rewrites.
 func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision string, err error) {
+	if exemptMatch(h.ExemptCommands, command) {
+		return "", DecisionExemptCommand, nil
+	}
 	if AlreadyDelivers(command) {
 		return "", "already-delivered", nil
 	}
