@@ -135,8 +135,11 @@ func TestHostWithoutRuntimeSkipsRuntimeShapesAndPassesTheRest(t *testing.T) {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
-	if runtimeShapes != 16 || summary["fail"] != 0 || summary["skip"] != 16 || summary["pass"] < 50 {
-		t.Fatalf("runtime shapes %d, summary %v\n%s", runtimeShapes, summary, out.String())
+	// Derived from the shape lists, so adding a shape cannot break the count.
+	e := &Env{}
+	wantRuntime := len(e.runtimeShapes()) + len(e.sandboxShapes())
+	if runtimeShapes != wantRuntime || summary["fail"] != 0 || summary["skip"] != wantRuntime || summary["pass"] < 50 {
+		t.Fatalf("runtime shapes %d (want %d), summary %v\n%s", runtimeShapes, wantRuntime, summary, out.String())
 	}
 	if left := leftovers(t, parent); len(left) != 0 {
 		t.Fatalf("left behind: %v", left)
@@ -307,7 +310,7 @@ func TestShapeSelection(t *testing.T) {
 		{[]string{"runtime-claude-code/sandbox-worktree"}, 1, 0},
 		{[]string{"runtime-claude-code/sandbox-native-deny-still-wins"}, 1, 0},
 		{[]string{"runtime-claude-code/sandbox-exempt-command"}, 1, 0},
-		{[]string{"runtime-claude-code/sandbox-"}, 6, 0},
+		{[]string{"runtime-claude-code/sandbox-"}, len(e.sandboxShapes()), 0},
 		{[]string{"runtime-claude-code/sandbox-main", "runtime-claude-code/sandbox-worktree"}, 2, 0},
 		{[]string{"runtime-claude-code/sandbx-main"}, 0, 1},
 		{[]string{"runtime-claude-code/sandbox-main", "nope"}, 1, 1},
