@@ -365,11 +365,31 @@ func (e *Env) shapeHookSequence(ctx context.Context) error {
 	if err := e.hookEvent(ctx, false, state, "subagent-stop", `{"hook_event_name":"SubagentStop","session_id":"live-s1","agent_id":"live-a1"}`); err != nil {
 		return err
 	}
-	if _, err := os.Stat(a1); !os.IsNotExist(err) {
-		return fmt.Errorf("the stopped agent's directory remains (%v)", err)
+	// A stop leaves the directory to expiry and the issuer's reaper: a stopped agent
+	// can be resumed with the same agent_id, so its next call, with no new start,
+	// is delivered the same directory and the assertion in it still verifies.
+	if _, err := os.Stat(a1); err != nil {
+		return fmt.Errorf("the stopped agent's directory was removed: %w", err)
 	}
 	if _, err := os.Stat(a2); err != nil {
 		return fmt.Errorf("a sibling's directory was removed: %w", err)
+	}
+	if _, err := os.Stat(mainDir); err != nil {
+		return fmt.Errorf("the session's directory was removed: %w", err)
+	}
+	resumed, err := e.bashCall(ctx, state, "live-a1", command)
+	if err != nil {
+		return fmt.Errorf("call after the stop: %w", err)
+	}
+	if resumed != a1 {
+		return fmt.Errorf("the call after the stop was delivered %s, want the same directory %s", resumed, a1)
+	}
+	rc, err := e.claimsIn(resumed)
+	if err != nil {
+		return fmt.Errorf("the stopped agent's assertion: %w", err)
+	}
+	if rc.Spawn != "live-a1" || rc.Grade != "harness" {
+		return fmt.Errorf("claims after the stop %+v", rc)
 	}
 	return nil
 }
