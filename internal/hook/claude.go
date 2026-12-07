@@ -199,6 +199,10 @@ func (h *ClaudeCode) finish(event string, p Payload, decision string, err error)
 		// Warn mode records every decision in the capture file; enforce mode has
 		// none, so a call that gets no identity is named here or it is invisible.
 		h.Log.Printf("%s session=%s agent=%s: no identity delivered: %s", event, p.SessionID, p.AgentID, decision)
+	} else if h.Mode == ModeEnforce && event == EventSubagentStop {
+		// A stop leaves the agent's directory in place, so the order of a stop and a
+		// later call can only be rebuilt from the log.
+		h.Log.Printf("%s session=%s agent=%s: %s", event, p.SessionID, p.AgentID, decision)
 	}
 	if h.Mode == ModeWarn {
 		h.Capture.Record(event, p, decision, Ancestry(h.HookPID))
@@ -269,7 +273,7 @@ func (h *ClaudeCode) userPromptSubmit(p Payload) (string, error) {
 }
 
 func (h *ClaudeCode) subagentStart(p Payload) (string, error) {
-	_, decision, err := h.ensureAgent(p, &sessionReissue{})
+	_, decision, err := h.ensureAgent(EventSubagentStart, p, &sessionReissue{})
 	return decision, err
 }
 
@@ -318,7 +322,7 @@ func (h *ClaudeCode) reissueSession(sessionID string, rec Record, re *sessionRei
 // needed only to issue, so a call that carries only an agent_id still finds the
 // directory issued at subagent-start. The same path serves subagent-start and,
 // as a fallback for a spawn whose start event never arrived, pre-tool-use-bash.
-func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string, error) {
+func (h *ClaudeCode) ensureAgent(event string, p Payload, re *sessionReissue) (Record, string, error) {
 	if !safeName.MatchString(p.SessionID) {
 		return Record{}, "skipped", errors.New("no usable session_id")
 	}
@@ -392,6 +396,17 @@ func (h *ClaudeCode) ensureAgent(p Payload, re *sessionReissue) (Record, string,
 		}
 		return other, "agent-known", nil
 	}
+	// An ordinary issue at subagent-start is not logged; a replaced stale record, or
+	// an issue for a call that found no record, is a directory the agent did not
+	// already hold, which a stop-versus-call order needs to see.
+	if h.Mode == ModeEnforce {
+		switch {
+		case stale != nil:
+			h.Log.Printf("%s session=%s agent=%s: child-reissued (the record's directory was gone)", event, p.SessionID, p.AgentID)
+		case event != EventSubagentStart:
+			h.Log.Printf("%s session=%s agent=%s: child-issued (no record for the agent)", event, p.SessionID, p.AgentID)
+		}
+	}
 	return rec, "child-issued", nil
 }
 
@@ -437,22 +452,18 @@ func (h *ClaudeCode) subagentStop(p Payload) (string, error) {
 	if !safeName.MatchString(p.SessionID) || !safeName.MatchString(p.AgentID) {
 		return "skipped", errors.New("no usable session_id and agent_id")
 	}
-	rec, ok, err := h.Store.Get(p.SessionID, p.AgentID)
+	_, ok, err := h.Store.Get(p.SessionID, p.AgentID)
 	if err != nil {
 		return "state-failed", err
 	}
 	if !ok {
 		return "no-record", nil
 	}
-	// The record goes first: a directory that cannot be removed must not be
-	// delivered to a later command of this agent.
-	if err := h.Store.Delete(p.SessionID, p.AgentID); err != nil {
-		return "state-failed", err
-	}
-	if err := RemoveDelivery(rec.Dir); err != nil {
-		return "remove-failed", err
-	}
-	return "agent-removed", nil
+	// A stop is not the end of the agent: a stopped agent can be resumed with the
+	// same agent_id, and a command it started may still be running. Its record and
+	// directory are left to expiry, the issuer's reaper (directory) and Store.Prune
+	// (record), as a session's are.
+	return "agent-stopped", nil
 }
 
 // preToolUseBash decides the rewrite of one Bash call. A rewrite is updatedInput
@@ -503,7 +514,7 @@ func (h *ClaudeCode) callRecord(p Payload) (rec Record, ok bool, decision string
 	re := &sessionReissue{}
 	if p.AgentID != "" {
 		var d string
-		rec, d, err = h.ensureAgent(p, re)
+		rec, d, err = h.ensureAgent(EventPreToolUseBash, p, re)
 		if err != nil {
 			return Record{}, false, d, err
 		}

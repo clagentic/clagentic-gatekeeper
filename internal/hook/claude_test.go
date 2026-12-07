@@ -578,49 +578,120 @@ func TestRacingCallsOfOneAgentConvergeOnOneDirectory(t *testing.T) {
 	}
 }
 
-func TestSubagentStopRemovesTheDirectoryAndTheRecord(t *testing.T) {
-	h := newHarness(t, ModeEnforce)
-	startSession(t, h, "")
-	startAgent(t, h, "agent-one", "example-builder")
-	command, _ := rewrittenCommand(t, h.fire(EventPreToolUseBash, bashPayload("agent-one", "example-builder", programCommand)))
-	dir := dirOf(t, command)
-	if _, err := os.Stat(dir); err != nil {
-		t.Fatal(err)
+// A stop leaves the agent's record and directory to expiry, the issuer's reaper and
+// Store.Prune: a stopped agent can be resumed with the same agent_id. Each row runs
+// its events through Handle and checks the outcome and the enforce-mode log.
+func TestSubagentStop(t *testing.T) {
+	stop := func(h *harness, id string) {
+		h.fire(EventSubagentStop, map[string]any{"session_id": testSession, "agent_id": id, "agent_type": "example-builder"})
 	}
-	// The holder wrote into its scratch directory.
-	if err := os.WriteFile(filepath.Join(dir, "tmp", "scratch"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
+	call := func(h *harness, id string) Result {
+		return h.fire(EventPreToolUseBash, bashPayload(id, "example-builder", programCommand))
 	}
-	h.fire(EventSubagentStop, map[string]any{"session_id": testSession, "agent_id": "agent-one", "agent_type": "example-builder"})
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("the directory is still there: %v", err)
-	}
-	if _, ok, _ := h.hook.Store.Get(testSession, "agent-one"); ok {
-		t.Fatal("the record is still there")
-	}
-	// A stopped agent's old path is never handed out again: a resumed agent gets
-	// a fresh child, not the removed directory.
-	command, _ = rewrittenCommand(t, h.fire(EventPreToolUseBash, bashPayload("agent-one", "example-builder", programCommand)))
-	if dirOf(t, command) == dir {
-		t.Fatal("the removed directory was delivered again")
-	}
-}
-
-func TestSubagentStopLeavesTheSessionAndSiblingsAlone(t *testing.T) {
-	h := newHarness(t, ModeEnforce)
-	startSession(t, h, "")
-	startAgent(t, h, "agent-a", "example-builder")
-	startAgent(t, h, "agent-b", "example-builder")
-	h.fire(EventSubagentStop, map[string]any{"session_id": testSession, "agent_id": "agent-a"})
-	for _, id := range []string{"", "agent-b"} {
-		typ := ""
-		if id != "" {
-			typ = "example-builder"
-		}
-		res := h.fire(EventPreToolUseBash, bashPayload(id, typ, programCommand))
-		if len(res.Stdout) == 0 {
-			t.Errorf("%q lost its delivery", id)
-		}
+	for _, tc := range []struct {
+		name       string
+		started    bool // agent-one has a subagent-start before the first call
+		run        func(t *testing.T, h *harness)
+		wantLog    []string
+		wantNoLog  []string
+		wantIssued int // child requests in total
+	}{
+		{
+			name: "stop then a call with no new start gets the same directory", started: true, wantIssued: 1,
+			run: func(t *testing.T, h *harness) {
+				command, _ := rewrittenCommand(t, call(h, "agent-one"))
+				dir := dirOf(t, command)
+				// The holder wrote into its scratch directory.
+				if err := os.WriteFile(filepath.Join(dir, "tmp", "scratch"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				stop(h, "agent-one")
+				if _, ok, _ := h.hook.Store.Get(testSession, "agent-one"); !ok {
+					t.Fatal("the record was removed")
+				}
+				if _, err := os.Stat(filepath.Join(dir, "tmp", "scratch")); err != nil {
+					t.Fatalf("the directory was touched: %v", err)
+				}
+				command, _ = rewrittenCommand(t, call(h, "agent-one"))
+				if got := dirOf(t, command); got != dir {
+					t.Fatalf("delivered %q after the stop, want %q", got, dir)
+				}
+			},
+			wantLog:   []string{"subagent-stop session=" + testSession + " agent=agent-one: agent-stopped"},
+			wantNoLog: []string{"agent-removed", "child-issued", "child-reissued"},
+		},
+		{
+			name: "stop leaves the session and siblings alone", started: true, wantIssued: 2,
+			run: func(t *testing.T, h *harness) {
+				startAgent(t, h, "agent-two", "example-builder")
+				stop(h, "agent-one")
+				for _, id := range []string{"", "agent-one", "agent-two"} {
+					if res := call(h, id); len(res.Stdout) == 0 {
+						t.Errorf("%q lost its delivery", id)
+					}
+				}
+			},
+			wantLog: []string{"agent=agent-one: agent-stopped"}, wantNoLog: []string{"agent=agent-two: agent-stopped"},
+		},
+		{
+			name: "an expired record after a stop is not renewed", started: true, wantIssued: 1,
+			run: func(t *testing.T, h *harness) {
+				stop(h, "agent-one")
+				h.hook.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+				if res := call(h, "agent-one"); len(res.Stdout) != 0 {
+					t.Fatalf("an expired record was delivered: %q", res.Stdout)
+				}
+			},
+			wantLog: []string{"agent-stopped", "no identity delivered: expired"}, wantNoLog: []string{"child-issued", "child-reissued"},
+		},
+		{
+			name: "a stop with no record is named", wantIssued: 0,
+			run:     func(t *testing.T, h *harness) { stop(h, "agent-one") },
+			wantLog: []string{"subagent-stop session=" + testSession + " agent=agent-one: no-record"},
+		},
+		{
+			name: "a record replaced after its directory is gone is logged", started: true, wantIssued: 2,
+			run: func(t *testing.T, h *harness) {
+				rec, _, _ := h.hook.Store.Get(testSession, "agent-one")
+				if err := os.RemoveAll(rec.Dir); err != nil {
+					t.Fatal(err)
+				}
+				call(h, "agent-one")
+			},
+			wantLog: []string{"pre-tool-use-bash session=" + testSession + " agent=agent-one: child-reissued"},
+		},
+		{
+			name: "a call with no record issues and is logged", wantIssued: 1,
+			run:     func(t *testing.T, h *harness) { call(h, "agent-one") },
+			wantLog: []string{"pre-tool-use-bash session=" + testSession + " agent=agent-one: child-issued"},
+		},
+		{
+			name: "an ordinary delivery adds no line", started: true, wantIssued: 1,
+			run:       func(t *testing.T, h *harness) { call(h, "agent-one"); call(h, "") },
+			wantNoLog: []string{"agent-one", "child-"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, ModeEnforce)
+			startSession(t, h, "")
+			if tc.started {
+				startAgent(t, h, "agent-one", "example-builder")
+			}
+			tc.run(t, h)
+			for _, s := range tc.wantLog {
+				if !strings.Contains(h.log(), s) {
+					t.Errorf("log %q lacks %q", h.log(), s)
+				}
+			}
+			for _, s := range tc.wantNoLog {
+				if strings.Contains(h.log(), s) {
+					t.Errorf("log %q has %q", h.log(), s)
+				}
+			}
+			if _, n := h.fake.counts(); n != tc.wantIssued {
+				t.Errorf("%d child requests, want %d", n, tc.wantIssued)
+			}
+		})
 	}
 }
 
