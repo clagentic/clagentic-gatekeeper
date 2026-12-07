@@ -159,20 +159,93 @@ func TestHostWithoutRuntimeSkipsRuntimeShapesAndPassesTheRest(t *testing.T) {
 var (
 	liveRun        = flag.Bool("live", false, "run the whole harness with runtime detection as on a developer host, and log its output")
 	liveRuntimeCLI = flag.String("live-runtime-cli", "", "runtime CLI for -live (default: the usual command name on PATH)")
+	liveNested     = flag.Bool("live-nested-sandbox", false, "with -live: same as cmd/livetest --nested-sandbox")
+	liveShapes     []string
 )
 
-// TestRunOnThisHost is the harness exactly as a gate runs it, for a developer
-// who wants its per-shape record: go test ./internal/livetest -run RunOnThisHost -live -v
+func init() {
+	flag.Func("live-shape", "with -live: run only shapes whose name starts with this prefix; repeatable, as cmd/livetest --shape", func(v string) error {
+		liveShapes = append(liveShapes, v)
+		return nil
+	})
+}
+
+// liveOptions is what -live runs the harness with: the options cmd/livetest
+// takes with --require-runtime, plus the shape and nested-sandbox flags.
+func liveOptions(bin, parent string) Options {
+	return Options{
+		Binary:         bin,
+		TempParent:     parent,
+		RuntimeCLI:     *liveRuntimeCLI,
+		Shapes:         liveShapes,
+		RequireRuntime: true,
+		NestedSandbox:  *liveNested,
+	}
+}
+
+// TestRunOnThisHost is the harness as the gate runs it (cmd/livetest
+// --require-runtime): a runtime that is missing or cannot run a turn fails the
+// run. go test ./internal/livetest -run RunOnThisHost -live -v
 func TestRunOnThisHost(t *testing.T) {
 	if !*liveRun {
 		t.Skip("pass -live to run the harness against this host's runtime")
 	}
 	bin := gatekeeperBinary(t)
 	var out bytes.Buffer
-	code := Run(context.Background(), Options{Binary: bin, TempParent: shortParent(t), RuntimeCLI: *liveRuntimeCLI}, &out)
+	code := Run(context.Background(), liveOptions(bin, shortParent(t)), &out)
 	t.Logf("exit %d\n%s", code, out.String())
 	if code != ExitOK {
 		t.Fail()
+	}
+}
+
+// The real go test entry, re-run as a child under -live: a gate fails on a
+// missing or broken runtime and on a shape filter that matches nothing, and
+// still passes a filter that selects a shape that needs no runtime.
+func TestRunOnThisHostAsGate(t *testing.T) {
+	if *liveRun {
+		t.Skip("the child run is the entry under test")
+	}
+	fake := filepath.Join(t.TempDir(), "fake-runtime")
+	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"result\",\"is_error\":true,\"subtype\":\"error_during_execution\"}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		args     []string
+		wantFail bool
+		want     string
+	}{
+		"AC1 runtime not on PATH":     {[]string{"-live-runtime-cli=no-such-runtime-cli-for-the-harness"}, true, "runtime CLI was not found"},
+		"AC2 runtime cannot run turn": {[]string{"-live-runtime-cli=" + fake}, true, "error_during_execution"},
+		"AC3 non-runtime prefix":      {[]string{"-live-shape=issuer/session-direct-cl"}, false, "issuer/session-direct-cl"},
+		"AC4 prefix matching nothing": {[]string{"-live-shape=issuer/no-such-shape"}, true, "issuer/no-such-shape"},
+		"AC6 no -live skips":          {nil, false, "SKIP"},
+	} {
+		args := []string{"-test.run=^TestRunOnThisHost$", "-test.v"}
+		if name != "AC6 no -live skips" {
+			args = append(args, "-live")
+		}
+		out, err := exec.Command(os.Args[0], append(args, c.args...)...).CombinedOutput()
+		if (err != nil) != c.wantFail || !strings.Contains(string(out), c.want) {
+			t.Errorf("%s: err %v, want fail=%v and %q in output\n%s", name, err, c.wantFail, c.want, out)
+		}
+		if name == "AC3 non-runtime prefix" && strings.Contains(string(out), "adapter-") {
+			t.Errorf("%s: shapes outside the filter ran\n%s", name, out)
+		}
+	}
+}
+
+// -live-nested-sandbox reaches Options.NestedSandbox, as --nested-sandbox does.
+func TestLiveOptionsNestedSandbox(t *testing.T) {
+	if liveOptions("b", "p").NestedSandbox != *liveNested || !liveOptions("b", "p").RequireRuntime {
+		t.Fatalf("%+v", liveOptions("b", "p"))
+	}
+	old := *liveNested
+	*liveNested = true
+	defer func() { *liveNested = old }()
+	if !liveOptions("b", "p").NestedSandbox {
+		t.Fatal("-live-nested-sandbox did not set Options.NestedSandbox")
 	}
 }
 

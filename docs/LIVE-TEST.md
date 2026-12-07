@@ -245,8 +245,14 @@ state: a mint against a real git host with a real App key, a real secret store,
 the installed binary and its user-level config, and any service already running
 on the host. Those steps are the only ones that need an operator.
 
-A developer who wants the per-shape record from a normal test run:
+The per-shape record from a normal test run, which is also a gate:
 
 ```
 go test ./internal/livetest -run RunOnThisHost -live -v
 ```
+
+With `-live` the test runs as `cmd/livetest --require-runtime` does: a runtime
+that is missing or cannot run a turn fails the run instead of skipping its
+shapes. `-live-shape <prefix>` (repeatable) is `--shape`, and a prefix that
+matches no shape fails. `-live-nested-sandbox` is `--nested-sandbox`, and
+`-live-runtime-cli` names the runtime CLI. Without `-live` the test skips.
