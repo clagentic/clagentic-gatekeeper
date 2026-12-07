@@ -212,11 +212,20 @@ func TestHooksAgainstARealServe(t *testing.T) {
 	if r.code != 0 || r.stdout != "" {
 		t.Fatalf("subagent-stop: %+v", r)
 	}
-	if _, err := os.Stat(a1); !os.IsNotExist(err) {
-		t.Fatalf("the stopped agent's directory remains: %v", err)
+	// A stop leaves the directory to expiry and the reaper: a stopped agent can be
+	// resumed with the same agent_id, so a later call with no new start is
+	// delivered the same directory.
+	if _, err := os.Stat(a1); err != nil {
+		t.Fatalf("the stopped agent's directory was removed: %v", err)
 	}
 	if _, err := os.Stat(a2); err != nil {
 		t.Fatalf("a sibling's directory was removed: %v", err)
+	}
+	if again, _ := call("a1"); again != a1 {
+		t.Fatalf("a call by the stopped agent got %s, want its own directory %s", again, a1)
+	}
+	if _, err := os.Stat(mainDir); err != nil {
+		t.Fatalf("the session's directory was removed: %v", err)
 	}
 
 	// The process adapter: a launcher gets its child's assignment before exec.
