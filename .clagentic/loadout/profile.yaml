@@ -15,7 +15,8 @@ test:
   report_format: go-test-json
   # The go build cache must be writable inside the run's sandbox; GOCACHE is passed through.
   cache_env: [GOCACHE]
-  full: [go, test, -json, ./...]
+  # -timeout 30m: the default 10m per-package limit is below the cross-platform build check's runtime.
+  full: [go, test, -timeout, 30m, -json, ./...]
   tiers:
     # Race detector over the whole module; run with `test run tier race`.
-    race: [go, test, -race, -json, ./...]
+    race: [go, test, -timeout, 30m, -race, -json, ./...]

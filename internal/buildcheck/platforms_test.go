@@ -28,6 +28,9 @@ func TestModuleBuildsOnEverySupportedPlatform(t *testing.T) {
 	if testing.Short() {
 		t.Skip("cross-compiles the module once per platform")
 	}
+	if raceEnabled {
+		t.Skip("the race detector slows every child build; the full tier runs this check")
+	}
 	for _, p := range supportedPlatforms {
 		goos, goarch, _ := strings.Cut(p, "/")
 		t.Run(p, func(t *testing.T) {
