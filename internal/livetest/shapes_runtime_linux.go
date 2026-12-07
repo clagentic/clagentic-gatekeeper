@@ -337,8 +337,8 @@ func (e *Env) deliveredDirs(stream string) []string {
 
 // expectDirs requires at least want distinct delivery directories, which proves
 // each agent got a variable of its own, and verifies every one still on disk (a
-// stopped subagent's is removed by design). The main session's, which lives for
-// the run, must be a verifiable workload assertion.
+// directory the issuer's reaper has already removed by age is skipped). The main
+// session's, which lives for the run, must be a verifiable workload assertion.
 func (e *Env) expectDirs(r *runtimeRun, want int) error {
 	if len(r.dirs) < want {
 		return retryable{fmt.Errorf("%d distinct delivery directories were printed, want at least %d", len(r.dirs), want)}
