@@ -40,6 +40,8 @@ type Install struct {
 	ExemptCommands []string
 	// ExemptTemplates is passed to pre-tool-use-bash, one --exempt-command-arg each.
 	ExemptTemplates []ExemptTemplate
+	// DeliverCommands is passed to pre-tool-use-bash, one --deliver-command each.
+	DeliverCommands []string
 	// TimeoutSeconds is the runtime-side timeout of every hook; the hook itself
 	// gives up sooner. For the composed pre-tool-use-bash entry it is the budget
 	// the composed hook gets, the timeout it had when registered alone, and the
@@ -111,6 +113,11 @@ func (in Install) Validate() error {
 			return err
 		}
 	}
+	for _, g := range in.DeliverCommands {
+		if err := ValidateDeliverGlob(g); err != nil {
+			return err
+		}
+	}
 	return ValidateExemptTemplates(in.ExemptCommands, in.ExemptTemplates)
 }
 
@@ -142,6 +149,9 @@ func (in Install) Command(event string) string {
 		}
 		for _, t := range in.ExemptTemplates {
 			parts = append(parts, ExemptCommandArgFlag, shellQuote(t.Glob+" "+t.Template))
+		}
+		for _, g := range in.DeliverCommands {
+			parts = append(parts, DeliverCommandFlag, shellQuote(g))
 		}
 	}
 	return strings.Join(parts, " ")

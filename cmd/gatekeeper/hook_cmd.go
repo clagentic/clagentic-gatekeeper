@@ -33,6 +33,10 @@ const (
 // hooks-install.
 const exemptArgUsage = "pre-tool-use-bash: '<glob> <template>' pairs one --exempt-command glob with an argument appended to the call it matches; the template is one word with exactly one {dir}, rendered with the call's own delivery directory, and only [A-Za-z0-9._=/-] besides; repeatable, once per glob (default none)"
 
+// deliverUsage is the help text of --deliver-command on the hook and on
+// hooks-install.
+const deliverUsage = "pre-tool-use-bash: a command glob ('<word> ... *' or an exact command); when any is given, only a call that is exactly one simple command matching one is rewritten with the delivery statement, and every other call is left unrewritten; an --exempt-command match is still checked first; repeatable (default none: every call is rewritten)"
+
 // explicitSocket resolves the issuer socket for a client that must not guess:
 // the flag, else identity.socket_path from the config, else an error. Unlike
 // issue-session it has no built-in default, so a hook or a registration can
@@ -162,6 +166,7 @@ type claudeCodeFlags struct {
 	allowRewritten  *bool
 	exempt          *hook.ExemptGlobs
 	exemptArgs      *hook.ExemptTemplateArgs
+	deliver         *hook.DeliverGlobs
 }
 
 func newClaudeCodeFlags(event string, out io.Writer) *claudeCodeFlags {
@@ -171,7 +176,10 @@ func newClaudeCodeFlags(event string, out io.Writer) *claudeCodeFlags {
 	fs.Var(exempt, "exempt-command", "pre-tool-use-bash: a command glob ('<word> ... *' or an exact command) whose single simple command is left unrewritten and gets no delivered identity; repeatable (default none)")
 	exemptArgs := &hook.ExemptTemplateArgs{}
 	fs.Var(exemptArgs, "exempt-command-arg", exemptArgUsage)
+	deliver := &hook.DeliverGlobs{}
+	fs.Var(deliver, "deliver-command", deliverUsage)
 	return &claudeCodeFlags{
+		deliver:         deliver,
 		exempt:          exempt,
 		exemptArgs:      exemptArgs,
 		fs:              fs,
@@ -306,7 +314,7 @@ func serveClaudeCode(args []string, stdin io.Reader, stderr io.Writer) (hook.Res
 		// A refused exempt entry is a registration error, not a runtime fault: exit 1
 		// (a non-blocking error to the runtime) so it is seen. A composed upstream's
 		// verdict is never replaced.
-		if (f.exempt.Err != nil || f.exemptArgs.Err != nil) && !composing {
+		if (f.exempt.Err != nil || f.exemptArgs.Err != nil || f.deliver.Err != nil) && !composing {
 			res.ExitCode = 1
 		}
 		return res, hook.Log{}, event
@@ -364,7 +372,7 @@ func serveClaudeCode(args []string, stdin io.Reader, stderr io.Writer) (hook.Res
 		Store: hook.Store{Root: root},
 		Mode:  mode, Origin: *origin, RefreshBelow: *refresh,
 		AllowRewritten: *f.allowRewritten && event == hook.EventPreToolUseBash,
-		ExemptCommands: f.exempt.List, ExemptTemplates: f.exemptArgs.List,
+		ExemptCommands: f.exempt.List, ExemptTemplates: f.exemptArgs.List, DeliverCommands: f.deliver.List,
 		Log:           log, Capture: capture,
 		HookPID: os.Getpid(),
 	}
@@ -466,6 +474,8 @@ func runHooksInstall(args []string, stdout io.Writer) error {
 	fs.Var(exempt, "exempt-command", "register pre-tool-use-bash to leave a single simple command matching this glob ('<word> ... *' or an exact command) unrewritten, with no delivered identity; repeatable (default none)")
 	exemptArgs := &hook.ExemptTemplateArgs{}
 	fs.Var(exemptArgs, "exempt-command-arg", strings.Replace(exemptArgUsage, "pre-tool-use-bash: ", "register pre-tool-use-bash with ", 1))
+	deliver := &hook.DeliverGlobs{}
+	fs.Var(deliver, "deliver-command", strings.Replace(deliverUsage, "pre-tool-use-bash: ", "register pre-tool-use-bash with ", 1))
 	binary := fs.String("binary", "", "absolute path of the gatekeeper binary (default: this binary)")
 	timeoutSeconds := fs.Int("timeout", defaultHookTimeoutSeconds, "runtime-side timeout in seconds for each hook; with --compose it is the budget of the composed hook (the timeout it has registered alone), and the composed entry's own timeout is that plus allowance for gatekeeper's part")
 	remove := fs.Bool("remove", false, "unregister the hooks (the rollback); other settings are untouched")
@@ -504,7 +514,7 @@ func runHooksInstall(args []string, stdout io.Writer) error {
 		in = &hook.Install{
 			Binary: bin, Socket: sock, StateDir: state, Mode: mode, Origin: *origin,
 			RefreshBelow: *refresh, Compose: *compose, AllowRewritten: *allowRewritten,
-			ExemptCommands: exempt.List, ExemptTemplates: exemptArgs.List, TimeoutSeconds: *timeoutSeconds,
+			ExemptCommands: exempt.List, ExemptTemplates: exemptArgs.List, DeliverCommands: deliver.List, TimeoutSeconds: *timeoutSeconds,
 		}
 		if err := in.Validate(); err != nil {
 			return err

@@ -21,8 +21,14 @@ const DecisionExemptCommand = "exempt-command"
 // "*" the entry is an exact command. Anything else is refused, never guessed at,
 // so an entry cannot match more than it reads as.
 func ValidateExemptGlob(entry string) error {
+	return validateCommandGlob("exempt command", entry)
+}
+
+// validateCommandGlob is the one glob grammar of --exempt-command and
+// --deliver-command; label names the flag's subject in the refusal.
+func validateCommandGlob(label, entry string) error {
 	refuse := func(why string) error {
-		return fmt.Errorf("exempt command %q: %s", entry, why)
+		return fmt.Errorf("%s %q: %s", label, entry, why)
 	}
 	if entry == "" {
 		return refuse("empty")
@@ -69,6 +75,38 @@ func (g *ExemptGlobs) String() string {
 // Set adds one entry, or refuses it.
 func (g *ExemptGlobs) Set(entry string) error {
 	if err := ValidateExemptGlob(entry); err != nil {
+		if g.Err == nil {
+			g.Err = err
+		}
+		return err
+	}
+	g.List = append(g.List, entry)
+	return nil
+}
+
+// DeliverCommandFlag is the pre-tool-use-bash flag, and the hooks-install flag,
+// that name one deliver command glob, in the grammar of ValidateExemptGlob. It may
+// be given more than once.
+const DeliverCommandFlag = "--deliver-command"
+
+// DecisionNotListed is the decision recorded for a call left unrewritten because a
+// deliver list is registered and the call is not exactly one simple command that
+// matches it.
+const DecisionNotListed = "not-listed"
+
+// ValidateDeliverGlob refuses an entry that is not a command-prefix glob, by the
+// grammar of ValidateExemptGlob.
+func ValidateDeliverGlob(entry string) error {
+	return validateCommandGlob("deliver command", entry)
+}
+
+// DeliverGlobs is a repeatable flag value that validates each entry as it is set,
+// as ExemptGlobs does, with the deliver command's own refusal text.
+type DeliverGlobs struct{ ExemptGlobs }
+
+// Set adds one entry, or refuses it.
+func (g *DeliverGlobs) Set(entry string) error {
+	if err := ValidateDeliverGlob(entry); err != nil {
 		if g.Err == nil {
 			g.Err = err
 		}
@@ -191,24 +229,12 @@ func (a *ExemptTemplateArgs) Set(value string) error {
 // a compound or a command the grammar cannot parse is never exempt, because a
 // runtime keeps a compound sandboxed whatever its first word is.
 func exemptMatch(globs []string, templates []ExemptTemplate, command string) (bool, string) {
-	if len(globs) == 0 {
+	if len(globs) == 0 || !singleSimpleCommand(command) {
 		return false, ""
-	}
-	segments, ok := splitSimpleCommands(command)
-	if !ok || len(segments) != 1 {
-		return false, ""
-	}
-	// The grammar tolerates the discard redirections for the read-only class; an
-	// exempt command carries no redirection at all.
-	for _, r := range discardRedirects {
-		if strings.Contains(command, r) {
-			return false, ""
-		}
 	}
 	matched := false
 	for _, g := range globs {
-		prefix, isPrefix := strings.CutSuffix(g, " *")
-		if command != prefix && !(isPrefix && strings.HasPrefix(command, prefix+" ")) {
+		if !globMatches(g, command) {
 			continue
 		}
 		matched = true
@@ -219,6 +245,45 @@ func exemptMatch(globs []string, templates []ExemptTemplate, command string) (bo
 		}
 	}
 	return matched, ""
+}
+
+// deliverMatch reports whether command is exactly one simple command that an
+// entry of globs matches: the same shape exemptMatch reads, so a compound or a
+// redirected call is never listed.
+func deliverMatch(globs []string, command string) bool {
+	if !singleSimpleCommand(command) {
+		return false
+	}
+	for _, g := range globs {
+		if globMatches(g, command) {
+			return true
+		}
+	}
+	return false
+}
+
+// singleSimpleCommand reports whether command parses as exactly one simple
+// command with no redirection. Any doubt is false.
+func singleSimpleCommand(command string) bool {
+	segments, ok := splitSimpleCommands(command)
+	if !ok || len(segments) != 1 {
+		return false
+	}
+	// The grammar tolerates the discard redirections for the read-only class; an
+	// exempt or listed command carries no redirection at all.
+	for _, r := range discardRedirects {
+		if strings.Contains(command, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// globMatches reports whether command is the glob's exact command or, for a
+// trailing " *", the glob's prefix followed by a space and anything.
+func globMatches(glob, command string) bool {
+	prefix, isPrefix := strings.CutSuffix(glob, " *")
+	return command == prefix || (isPrefix && strings.HasPrefix(command, prefix+" "))
 }
 
 // templateApplied reports whether command already carries the argument the

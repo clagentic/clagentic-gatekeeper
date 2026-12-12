@@ -665,7 +665,10 @@ an optional `--allow-rewritten` setting (off by default): a rewritten Bash call
 then carries `permissionDecision: allow` and no export-prefix allow rule is
 added. It is meant only for sessions that run under the runtime's sandbox, where
 the sandbox and the deny rules are the bound; see `docs/RUNTIME-HOOKS.md`
-("Allow with the rewrite"). The commands a hook or a registration
+("Allow with the rewrite"). It also takes a repeatable `--deliver-command <glob>`
+(off by default): with any given, only a Bash call that is exactly one simple
+command matching a glob is rewritten and every other call is left alone; see
+`docs/RUNTIME-HOOKS.md` ("Deliver only listed commands"). The commands a hook or a registration
 runs (`hook`, `hooks-install`) have no built-in default: they need `--socket` or
 a `--config` that sets `identity.socket_path`. A socket path from any of these
 must be absolute and at most 107 bytes (the unix socket path limit); a relative
