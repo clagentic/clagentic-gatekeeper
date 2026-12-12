@@ -49,6 +49,7 @@ func (e *Env) sandboxShapes() []shape {
 	}
 	out = append(out, shape{name: sandboxPrefix + "native-deny-still-wins", run: e.shapeSandboxDeny})
 	out = append(out, shape{name: sandboxPrefix + "exempt-command", run: e.shapeSandboxExempt})
+	out = append(out, shape{name: sandboxPrefix + "deliver-command", run: e.shapeSandboxDeliver})
 	return out
 }
 
@@ -76,7 +77,7 @@ func (e *Env) shapeSandboxExempt(ctx context.Context) error {
 		return err
 	}
 	glob := marker + " *"
-	setup, outside, err := e.sandboxSetupWith(ctx, "exempt", glob, []string{glob})
+	setup, outside, err := e.sandboxSetupWith(ctx, "exempt", glob, "", []string{glob})
 	if err != nil {
 		return err
 	}
@@ -126,12 +127,58 @@ func (e *Env) shapeSandboxExempt(ctx context.Context) error {
 	return last
 }
 
+// shapeSandboxDeliver proves the deliver list through the real runtime: with one
+// command listed, the listed call is rewritten and prints its delivery directory,
+// and a non-read-only program that is not listed runs unrewritten and sees no
+// directory. Both results are tool results, the same evidence the other shapes
+// use; the runtime's own mode approval clears the unlisted call, so no prompt.
+func (e *Env) shapeSandboxDeliver(ctx context.Context) error {
+	other := filepath.Join(e.Dir, "deliver-unlisted.sh")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\necho \"unlisted-dir=${CLAGENTIC_IDENTITY_DIR:-unset}\"\nexit 0\n"), 0o755); err != nil {
+		return err
+	}
+	setup, _, err := e.sandboxSetupWith(ctx, "deliver", unmatchedExempt, printenvCommand, nil)
+	if err != nil {
+		return err
+	}
+	steps := []string{printenvCommand, other}
+	var last error
+	for attempt := 1; attempt <= e.opts.RuntimeAttempts; attempt++ {
+		run, err := e.invokeRuntime(ctx, setup, e.sandboxPrompt("main", steps), nil)
+		if err != nil {
+			return err
+		}
+		texts := toolResults(run.stream)
+		joined := strings.Join(texts, "\n")
+		if len(run.denials) > 0 {
+			return fmt.Errorf("a permission prompt was raised: %.300s; tool results: %s", strings.Join(run.denials, " | "), resultExcerpt(texts))
+		}
+		if strings.Contains(joined, "unlisted-dir=") && !strings.Contains(joined, "unlisted-dir=unset") {
+			return errors.New("the unlisted program saw a delivery directory: it was rewritten")
+		}
+		if !strings.Contains(joined, "unlisted-dir=unset") {
+			last = retryable{fmt.Errorf("no tool result shows the unlisted program running; tool results: %.300s", joined)}
+			continue
+		}
+		if err := e.expectDirs(&runtimeRun{dirs: e.printedDirs(texts)}, 1); err != nil {
+			last = fmt.Errorf("%v; tool results: %.300s", err, joined)
+			var again retryable
+			if errors.As(err, &again) {
+				continue
+			}
+			return last
+		}
+		return passNote{"the listed command printed a delivery directory; the unlisted program ran with none"}
+	}
+	return last
+}
+
 // sandboxSetup writes an isolated settings file for one shape: hooks-install with
 // the setting on (and so no export-prefix rule), a sandbox block, a dummy
 // credential the sandbox denies reading, and a sibling directory outside the
 // sandbox write roots.
 func (e *Env) sandboxSetup(ctx context.Context, name string, deny ...string) (*runtimeSetup, string, error) {
-	return e.sandboxSetupWith(ctx, name, unmatchedExempt, nil, deny...)
+	return e.sandboxSetupWith(ctx, name, unmatchedExempt, "", nil, deny...)
 }
 
 // unmatchedExempt is the exempt glob the shapes that do not test the setting
@@ -140,8 +187,9 @@ func (e *Env) sandboxSetup(ctx context.Context, name string, deny ...string) (*r
 const unmatchedExempt = "gatekeeper-livetest-unmatched *"
 
 // sandboxSetupWith is sandboxSetup with the exempt glob the hook is registered
-// with and the commands the layer's sandbox excludes and its allow rules name.
-func (e *Env) sandboxSetupWith(ctx context.Context, name, exempt string, excluded []string, deny ...string) (*runtimeSetup, string, error) {
+// with, the deliver glob ("" registers none) and the commands the layer's sandbox
+// excludes and its allow rules name.
+func (e *Env) sandboxSetupWith(ctx context.Context, name, exempt, deliver string, excluded []string, deny ...string) (*runtimeSetup, string, error) {
 	if e.opts.NoRuntime {
 		return nil, "", skipf("runtime shapes were turned off by the caller")
 	}
@@ -181,8 +229,12 @@ func (e *Env) sandboxSetupWith(ctx context.Context, name, exempt string, exclude
 		}
 	}
 	settings := filepath.Join(root, "settings.json")
-	res, err := e.gk(ctx, runOpts{}, "hooks-install", "--runtime", "claude-code", "--settings", settings,
-		"--socket", e.Sock, "--state-dir", filepath.Join(root, "state"), "--mode", "enforce", "--binary", e.Bin, "--allow-rewritten", "--exempt-command", exempt)
+	install := []string{"hooks-install", "--runtime", "claude-code", "--settings", settings,
+		"--socket", e.Sock, "--state-dir", filepath.Join(root, "state"), "--mode", "enforce", "--binary", e.Bin, "--allow-rewritten", "--exempt-command", exempt}
+	if deliver != "" {
+		install = append(install, "--deliver-command", deliver)
+	}
+	res, err := e.gk(ctx, runOpts{}, install...)
 	if err != nil {
 		return nil, "", err
 	}
