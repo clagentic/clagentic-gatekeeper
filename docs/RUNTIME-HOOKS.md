@@ -349,6 +349,43 @@ call is otherwise untouched, and nothing goes in front of it.
   '<glob> <template>'`. Turn it off: re-run `hooks-install` without the flag, or
   `--remove`.
 
+### Deliver only listed commands (`--deliver-command`)
+
+`--deliver-command <glob>` is a setting, **off by default** (no glob), and may be
+given more than once. With none, every call is rewritten as described above. With
+at least one, a Bash call is rewritten with the delivery statement only when its
+whole text is one simple command matching a glob; every other call is left alone:
+no rewrite, no `permissionDecision`, no issuer call, empty output (composed, the
+upstream's reply unchanged, nothing added). Warn mode records the decision
+`not-listed` for such a call and `would-deliver` for a listed one, and rewrites
+nothing.
+
+- Why: the rewrite puts `export CLAGENTIC_IDENTITY_DIR=...;` in front of the
+  command, which makes it a compound command. A runtime's own read-only or mode
+  auto-approval does not cover a compound command, and a permission prompt for
+  the rewritten call leads with the export. A call that needs no identity should
+  keep its own approval path; listing only the commands that read the delivered
+  directory leaves every other call unchanged.
+- Which commands to list is the installing builder's choice: the hook names no
+  program and treats none specially.
+- Glob form and refusals: the same as `--exempt-command`. A malformed entry makes
+  `hooks-install` exit non-zero naming the entry and write nothing, and the hook
+  exit 1 (never the blocking 2).
+- Only a single simple command is listed. A compound, a command substitution, a
+  backtick, a subshell, any redirection or anything the shell grammar the hook
+  reads cannot parse is not listed and is left unrewritten.
+- Order of checks: an `--exempt-command` match is decided first, exactly as
+  without this setting (including its `--exempt-command-arg` append); a command
+  that already sets `CLAGENTIC_IDENTITY_DIR` is left as it is; then the deliver
+  list; a listed command that the read-only rule covers is still left alone.
+- It is independent of `--compose`. With `--allow-rewritten` off, the one allow
+  rule `hooks-install` adds, `Bash(export CLAGENTIC_IDENTITY_DIR=*)`, is what
+  clears the export part of a listed call; with it on, a listed call carries
+  `permissionDecision allow`. An unlisted call carries neither.
+- Turn it on: `hooks-install ... --deliver-command '<glob>'` (one flag per glob,
+  written into the `pre-tool-use-bash` command). Turn it off: re-run
+  `hooks-install` without the flag, or `--remove`.
+
 ### Read-only commands are not rewritten
 
 The leading `export` statement makes every command it is put in front of a
@@ -502,7 +539,7 @@ code is still the upstream's). Details:
 gatekeeper hooks-install --runtime claude-code --settings <path> --socket <path> \
     [--state-dir <dir>] [--mode warn|enforce] [--origin <o>] [--refresh-below 30m] \
     [--compose <path>] [--allow-rewritten] [--exempt-command <glob>]... \
-    [--exempt-command-arg '<glob> <template>']... \
+    [--exempt-command-arg '<glob> <template>']... [--deliver-command <glob>]... \
     [--binary <path>] [--dry-run]
 gatekeeper hooks-install --runtime claude-code --settings <path> --remove
 ```

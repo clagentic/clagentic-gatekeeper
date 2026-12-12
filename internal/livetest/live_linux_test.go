@@ -393,6 +393,7 @@ func TestShapeSelection(t *testing.T) {
 		{[]string{"runtime-claude-code/sandbox-worktree"}, 1, 0},
 		{[]string{"runtime-claude-code/sandbox-native-deny-still-wins"}, 1, 0},
 		{[]string{"runtime-claude-code/sandbox-exempt-command"}, 1, 0},
+		{[]string{"runtime-claude-code/sandbox-deliver-command"}, 1, 0},
 		{[]string{"runtime-claude-code/sandbox-"}, countPrefix(all, "runtime-claude-code/sandbox-"), 0},
 		{[]string{"runtime-claude-code/sandbox-main", "runtime-claude-code/sandbox-worktree"}, 2, 0},
 		{[]string{"runtime-claude-code/sandbx-main"}, 0, 1},

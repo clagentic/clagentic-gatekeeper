@@ -101,6 +101,12 @@ type ClaudeCode struct {
 	// template appended. Fixed at registration, never read from a payload; empty
 	// by default.
 	ExemptTemplates []ExemptTemplate
+	// DeliverCommands are command globs (see ValidateDeliverGlob). When any is set,
+	// a call is rewritten only if it is exactly one simple command matching one of
+	// them; every other call is left alone and keeps the runtime's own permission
+	// handling. Exempt globs are still checked first. Fixed at registration, never
+	// read from a payload; empty by default, which rewrites every call as before.
+	DeliverCommands []string
 	// UpstreamTimeout is the budget the composed hook gets: the timeout the
 	// registration gives it, so a slow upstream is cut off exactly where the
 	// runtime would have cut it off alone. Zero means DefaultUpstreamTimeout.
@@ -485,6 +491,9 @@ func (h *ClaudeCode) prefix(p Payload, command string) (rewritten, decision stri
 	}
 	if AlreadyDelivers(command) {
 		return "", "already-delivered", nil
+	}
+	if len(h.DeliverCommands) > 0 && !deliverMatch(h.DeliverCommands, command) {
+		return "", DecisionNotListed, nil
 	}
 	// No rewrite, so the call stays a simple command the runtime's own read-only
 	// approval still covers. This is the same no-decision outcome as any other
