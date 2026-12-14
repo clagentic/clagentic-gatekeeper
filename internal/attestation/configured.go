@@ -31,7 +31,23 @@ type ConfiguredConfig struct {
 	// Source is the env var name (Type: env) or file path (Type: file) to
 	// read the attested identity from. Its meaning is Type-dependent.
 	Source string
+	// InstanceIDSource and SessionIDSource are optional env var names (Type:
+	// env only) whose values become Identity.InstanceID and Identity.SessionID.
+	// An unset or empty variable leaves the field empty; the subject variable
+	// alone decides whether the provider answers.
+	InstanceIDSource string
+	SessionIDSource  string
 }
+
+const (
+	// SourceConfigured is the Identity.Source of an identity the configured
+	// provider resolved. mint keys the entitlement and min_grade gate on it.
+	SourceConfigured = "configured"
+
+	// GradeHarness is the grade of a configured identity: attribution the
+	// host harness reports, not something the process cannot forge.
+	GradeHarness = "harness"
+)
 
 // NewConfiguredProvider builds the layer (a) provider from cfg. It returns
 // nil (no provider, not an error) when cfg.Type is ConfiguredNone, so
@@ -45,8 +61,11 @@ func NewConfiguredProvider(cfg ConfiguredConfig) (Provider, error) {
 		if cfg.Source == "" {
 			return nil, fmt.Errorf("attestation: configured provider type %q requires source (env var name)", cfg.Type)
 		}
-		return &envProvider{varName: cfg.Source}, nil
+		return &envProvider{varName: cfg.Source, instanceVar: cfg.InstanceIDSource, sessionVar: cfg.SessionIDSource}, nil
 	case ConfiguredFile:
+		if cfg.InstanceIDSource != "" || cfg.SessionIDSource != "" {
+			return nil, fmt.Errorf("attestation: configured provider type %q does not take agent_id_source or session_id_source (type env only)", cfg.Type)
+		}
 		if cfg.Source == "" {
 			return nil, fmt.Errorf("attestation: configured provider type %q requires source (file path)", cfg.Type)
 		}
@@ -60,7 +79,9 @@ func NewConfiguredProvider(cfg ConfiguredConfig) (Provider, error) {
 // named by the deployment's config. Suitable for harnesses that already
 // export the invoking identity into the process environment.
 type envProvider struct {
-	varName string
+	varName     string
+	instanceVar string
+	sessionVar  string
 }
 
 func (p *envProvider) Resolve(_ context.Context) (Identity, error) {
@@ -68,7 +89,22 @@ func (p *envProvider) Resolve(_ context.Context) (Identity, error) {
 	if v == "" {
 		return Identity{}, ErrNoIdentity
 	}
-	return Identity{Subject: v, Source: "configured"}, nil
+	return Identity{
+		Subject:    v,
+		Source:     SourceConfigured,
+		Grade:      GradeHarness,
+		InstanceID: envValue(p.instanceVar),
+		SessionID:  envValue(p.sessionVar),
+	}, nil
+}
+
+// envValue is the trimmed value of the named variable, empty when name is
+// empty or the variable is unset.
+func envValue(name string) string {
+	if name == "" {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv(name))
 }
 
 // fileProvider resolves the attested identity from a file path named by the
@@ -90,5 +126,5 @@ func (p *fileProvider) Resolve(_ context.Context) (Identity, error) {
 	if v == "" {
 		return Identity{}, ErrNoIdentity
 	}
-	return Identity{Subject: v, Source: "configured"}, nil
+	return Identity{Subject: v, Source: SourceConfigured, Grade: GradeHarness}, nil
 }

@@ -14,7 +14,8 @@
 //     through; any other failure is a hard error and no later provider runs.
 //  1. Configured provider — a deployment points Resolver at its own
 //     identity source (env var or file) via config.yaml. Takes precedence
-//     when configured.
+//     when configured. Once it answers, no later layer is consulted, in any
+//     mint domain: its identity is entitled or refused on its own.
 //  2. Sidecar adapter — reads a session-scoped identity file written by an
 //     external harness (e.g. the crew-manifest plugin), when present. This
 //     package does not assume any specific harness exists; the sidecar path
@@ -43,13 +44,21 @@ type Identity struct {
 	// the trust decision.
 	Source string
 
-	// Roles, Grade and Issuer are set only by the assertion provider
+	// Roles, Grade and Issuer are set by the assertion provider
 	// (SourceAssertion). Roles is the assertion's role ceiling: mint grants a
 	// role only if it is listed. Grade is "workload" or "harness". Issuer is
-	// the verified iss. Every other provider leaves all three empty.
+	// the verified iss. The configured provider sets Grade to "harness" only.
+	// Every other provider leaves all three empty.
 	Roles  []string
 	Grade  string
 	Issuer string
+
+	// InstanceID and SessionID are attribution ids a configured env identity
+	// carries when the deployment names variables for them. They are empty
+	// for an absent value (a main thread has no instance id) and for every
+	// other provider. They are never part of the trust decision.
+	InstanceID string
+	SessionID  string
 
 	// The fields below carry structured-sidecar ATTRIBUTION context
 	// (lr-f1bfe8) for audit/observability — which parent session spawned

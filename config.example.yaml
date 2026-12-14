@@ -86,9 +86,17 @@ attestation:
   # allow_os_user: true
   # Layer (a): a deployment's own identity source. type: "env" | "file".
   # Leave type empty to disable this layer.
+  # With type env, an answer from this layer has grade harness, is checked
+  # against the role's entitled_identities and min_grade, and is final: once
+  # the subject variable is set and non-empty, no sidecar or OS-user layer is
+  # read. agent_id_source and session_id_source (type env only; optional) name
+  # variables whose values are recorded as the instance id and session id; an
+  # empty or unset one is omitted. The names below are placeholders.
   configured:
     type: ""
     source: ""
+    # agent_id_source: EXAMPLE_INSTANCE_ID
+    # session_id_source: EXAMPLE_SESSION_ID
   # Layer (b): the crew-sidecar adapter(s). Each entry is ONE adapter
   # behind the attestation interface, never assumed to exist — all three
   # fields (dir, file_prefix, session_id_env) are required together to

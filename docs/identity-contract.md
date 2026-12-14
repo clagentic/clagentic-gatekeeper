@@ -101,6 +101,11 @@ Name patterns: the `<name>` part of an actor string matches
 The grade is a label from the issuer. How much it can be trusted depends on
 how well the issuer protects its key; consumers decide policy on it.
 
+An identity that `gatekeeper mint` resolves from `attestation.configured` is
+not an assertion and carries no claims, but mint gives it grade `harness`: the
+deployment's harness reported it with the host's authority and no more. It
+meets `min_grade: harness` and never `workload`.
+
 ### 3.1 Required claims per grade
 
 Always required: `iss`, `sub`, `roles`, `grade`, `rt`, `sid`, `origin`, `iat`,

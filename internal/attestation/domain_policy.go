@@ -122,10 +122,13 @@ type DomainResolver struct {
 	// Chain is the full, ordered provider chain built by NewChain — the
 	// same resolution every local/default mint uses, unmodified.
 	Chain *Resolver
-	// PerSpawn is a Resolver scoped to ONLY the per-spawn-namespace
-	// provider(s) within Chain's configuration (e.g. the first entry of a
-	// spawn-first-then-session Sidecars list). Required for DomainA2A;
-	// unused for DomainLocal. Building this as an independent Resolver
+	// PerSpawn is a Resolver scoped to the per-spawn sources within Chain's
+	// configuration. For DomainLocalSubagent mint builds it with
+	// NewPerSpawnResolver: the assertion, the configured provider, then the
+	// first entry of a spawn-first-then-session Sidecars list, so a configured
+	// identity is used without reading the sidecar and a miss on all three
+	// still refuses. Required for DomainA2A and DomainLocalSubagent; unused for
+	// DomainLocal. Building this as an independent Resolver
 	// (rather than a special-cased index into Chain) keeps the domain
 	// policy decoupled from Chain's internal provider ordering.
 	PerSpawn *Resolver

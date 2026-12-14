@@ -171,7 +171,21 @@ type fixtureSpec struct {
 	// cwdConfig writes the config as config.yaml in a working directory of its
 	// own, for a caller that passes no --config.
 	cwdConfig bool
+	// configured adds attestation.configured of type env, reading the subject,
+	// instance and session ids from the configuredVar* variables, and entitles
+	// configuredSubject alone: a sidecar added with it names an identity no
+	// role entitles, so a mint that read it would be refused.
+	configured bool
+	// minGrade is written as every role's min_grade when set.
+	minGrade string
 }
+
+const (
+	configuredSubject     = "example-configured-caller"
+	configuredVarSubject  = "LIVETEST_CONFIGURED_SUBJECT"
+	configuredVarInstance = "LIVETEST_CONFIGURED_INSTANCE"
+	configuredVarSession  = "LIVETEST_CONFIGURED_SESSION"
+)
 
 // callerFixture is a built deployment.
 type callerFixture struct {
@@ -239,7 +253,9 @@ func (e *Env) newCallerFixture(spec fixtureSpec) (*callerFixture, error) {
 	stub := newTokenStub(secrets)
 
 	var entitled []string
-	if spec.sidecar {
+	if spec.configured {
+		entitled = append(entitled, configuredSubject)
+	} else if spec.sidecar {
 		entitled = append(entitled, callerIdentity)
 	}
 	if spec.osUser == osUserOn {
@@ -260,6 +276,9 @@ func (e *Env) newCallerFixture(spec fixtureSpec) (*callerFixture, error) {
 	for _, role := range mintRoles {
 		id, install, privateKey, slug := paths(role)
 		fmt.Fprintf(&cfg, "  %s:\n    app_id_path: %q\n    installation_id_path: %q\n    private_key_path: %q\n    app_slug: example-app\n    app_slug_path: %q\n", role, id, install, privateKey, slug)
+		if spec.minGrade != "" {
+			fmt.Fprintf(&cfg, "    min_grade: %s\n", spec.minGrade)
+		}
 		if len(entitled) > 0 {
 			cfg.WriteString("    entitled_identities:\n")
 			for _, id := range entitled {
@@ -273,6 +292,10 @@ func (e *Env) newCallerFixture(spec fixtureSpec) (*callerFixture, error) {
 		cfg.WriteString("  allow_os_user: false\n")
 	case osUserOn:
 		cfg.WriteString("  allow_os_user: true\n")
+	}
+	if spec.configured {
+		fmt.Fprintf(&cfg, "  configured:\n    type: env\n    source: %s\n    agent_id_source: %s\n    session_id_source: %s\n",
+			configuredVarSubject, configuredVarInstance, configuredVarSession)
 	}
 	if spec.assertion {
 		fmt.Fprintf(&cfg, "  assertion:\n    issuers:\n      - iss: unix://%s\n        jwks: %s\n", e.Sock, e.JWKSFile)

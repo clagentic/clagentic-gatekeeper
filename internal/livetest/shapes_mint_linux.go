@@ -127,9 +127,11 @@ type mintOutput struct {
 	Token    string `json:"token"`
 	AppSlug  string `json:"app_slug"`
 	Identity *struct {
-		Subject string `json:"subject"`
-		Source  string `json:"source"`
-		Grade   string `json:"grade"`
+		Subject   string `json:"subject"`
+		Source    string `json:"source"`
+		Grade     string `json:"grade"`
+		AgentID   string `json:"agent_id"`
+		SessionID string `json:"session_id"`
 	} `json:"identity"`
 }
 
@@ -140,7 +142,7 @@ func (e *Env) mintShapes() []shape {
 		{"mint/driven-origin-assertion-verified-by-mint", e.shapeMintDriven},
 		{"mint/human-origin-session-refused-by-process-adapter", e.shapeProcessHumanRefused},
 		{"mint/role-outside-assertion-refused", e.shapeMintOtherRole},
-		{"mint/no-assertion-configured-provider-unchanged", e.shapeMintConfigured},
+		{"mint/no-assertion-configured-provider-harness-grade", e.shapeMintConfigured},
 		{"mint/tampered-assertion-refused", e.shapeMintForged},
 	}
 }
@@ -288,8 +290,8 @@ func (e *Env) shapeMintOtherRole(ctx context.Context) error {
 }
 
 // shapeMintConfigured is the live-path proof that a deployment with no
-// assertion configured is untouched: the configured provider and
-// entitled_identities mint, --json has no identity member, and stderr is silent.
+// assertion configured but a configured env source mints on entitled_identities,
+// with the configured identity (grade harness) in --json and on the audit line.
 func (e *Env) shapeMintConfigured(ctx context.Context) error {
 	f, err := e.newMintFixture(false)
 	if err != nil {
@@ -303,15 +305,15 @@ func (e *Env) shapeMintConfigured(ctx context.Context) error {
 	if res.Code != 0 {
 		return fmt.Errorf("mint exit %d: %.300s", res.Code, res.Stderr)
 	}
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(res.Stdout), &raw); err != nil {
+	var out mintOutput
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
 		return fmt.Errorf("mint did not print JSON: %w", err)
 	}
-	if _, has := raw["identity"]; has || raw["token"] != mintToken || len(raw) != 3 {
-		return fmt.Errorf("output members %v", raw)
+	if out.Token != mintToken || out.Identity == nil || out.Identity.Subject != "example-configured-caller" || out.Identity.Source != "configured" || out.Identity.Grade != "harness" {
+		return fmt.Errorf("token %q identity %+v", out.Token, out.Identity)
 	}
-	if res.Stderr != "" {
-		return fmt.Errorf("stderr is not empty: %.300s", res.Stderr)
+	if !strings.Contains(res.Stderr, "mint audit:") || !strings.Contains(res.Stderr, `source="configured"`) || !strings.Contains(res.Stderr, `grade="harness"`) {
+		return fmt.Errorf("no audit line naming source and grade: %.300s", res.Stderr)
 	}
 	return nil
 }
