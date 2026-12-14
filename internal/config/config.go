@@ -292,6 +292,16 @@ func (a AttestationConfig) validate() error {
 			return err
 		}
 	}
+	if a.Configured.Type != "env" {
+		for _, k := range []struct{ key, val string }{
+			{"agent_id_source", a.Configured.AgentIDSource},
+			{"session_id_source", a.Configured.SessionIDSource},
+		} {
+			if k.val != "" {
+				return fmt.Errorf("attestation.configured.%s is set but attestation.configured.type is %q; it applies to type env only", k.key, a.Configured.Type)
+			}
+		}
+	}
 	if a.Configured.Type == "file" {
 		return CheckAbsPath("attestation.configured.source", a.Configured.Source)
 	}
@@ -307,6 +317,11 @@ type AttestationConfiguredConfig struct {
 	// Source is the env var name (Type: env) or file path (Type: file)
 	// to read the attested identity from.
 	Source string `yaml:"source"`
+	// AgentIDSource and SessionIDSource name the env vars (Type: env only)
+	// holding the caller's instance id and session id. Both are optional; an
+	// unset or empty variable at mint time leaves that id absent.
+	AgentIDSource   string `yaml:"agent_id_source,omitempty"`
+	SessionIDSource string `yaml:"session_id_source,omitempty"`
 }
 
 // AttestationSidecarConfig configures layer (b) of the attestation chain,

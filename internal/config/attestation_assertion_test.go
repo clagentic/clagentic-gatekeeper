@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +18,29 @@ func loadYAML(t *testing.T, body string) *Config {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+func TestConfiguredIDSources(t *testing.T) {
+	cfg := loadYAML(t, "attestation:\n  configured:\n    type: env\n    source: EXAMPLE_SUBJECT\n    agent_id_source: EXAMPLE_INSTANCE\n    session_id_source: EXAMPLE_SESSION\n")
+	c := cfg.Attestation.Configured
+	if c.AgentIDSource != "EXAMPLE_INSTANCE" || c.SessionIDSource != "EXAMPLE_SESSION" {
+		t.Errorf("configured = %+v", c)
+	}
+
+	for _, tc := range []struct{ name, body, key string }{
+		{"agent file", "type: file\n    source: /etc/example/id\n    agent_id_source: V", "agent_id_source"},
+		{"session file", "type: file\n    source: /etc/example/id\n    session_id_source: V", "session_id_source"},
+		{"agent no type", "agent_id_source: V", "agent_id_source"},
+		{"session no type", "session_id_source: V", "session_id_source"},
+	} {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte("attestation:\n  configured:\n    "+tc.body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s: Load error = %v, want one naming %s", tc.name, err, tc.key)
+		}
+	}
 }
 
 func TestAssertionAbsentByDefaultAndOSUserOff(t *testing.T) {

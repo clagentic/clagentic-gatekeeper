@@ -112,16 +112,26 @@ What mint then decides, for an identity that came from an assertion:
   assertion's subject (`act.sub`, else `sub`) must also be listed.
 - Every decision for an assertion identity writes one audit line to stderr naming
   the subject, grade, issuer and role: `mint audit: subject=... grade=...`.
-  `gatekeeper mint --json` also returns `identity` (`subject`, `source`, `grade`)
-  next to `token` and `app_slug`. Neither the audit line nor `identity` appears
-  unless `attestation.assertion` is configured, so a deployment without it sees
+  `gatekeeper mint --json` also returns `identity` (`subject`, `source`, `grade`,
+  and `agent_id` and `session_id` when present) next to `token` and `app_slug`.
+  Neither the audit line nor `identity` appears unless `attestation.assertion`
+  or `attestation.configured` is configured, so a deployment with neither sees
   the output it saw before.
 
-An identity from any other provider is entitled exactly as before, by
-`entitled_identities`; `min_grade` does not apply to it.
+An identity from the configured provider (see "Configuring your own attestation
+source") has grade `harness`, is entitled by `entitled_identities`, and is
+subject to `min_grade`: a role with `min_grade: workload` refuses it, naming the
+required and actual grade, before any broker read. It is audited and returned
+by `--json` like an assertion identity.
+
+An identity from a sidecar or the OS-user fallback is entitled exactly as
+before, by `entitled_identities`; `min_grade` does not apply to it and it has no
+grade.
 
 A spawned subagent whose mint runs in the per-spawn domain tries the assertion
-first and then its per-spawn sidecar; a miss on both still refuses.
+first, then the configured provider, then its per-spawn sidecar; a miss on all
+three still refuses. When the configured provider answers, the sidecar is not
+read.
 
 ### Standalone and integrated
 
@@ -179,11 +189,30 @@ attestation:
   configured:
     type: ""      # "env" | "file" — empty disables this layer
     source: ""    # env var name (type: env) or file path (type: file)
+    agent_id_source: ""    # optional, type env only: env var holding the instance id
+    session_id_source: ""  # optional, type env only: env var holding the session id
 ```
 
 - `type: env` — Gatekeeper reads the attested identity from the environment
   variable named by `source`. Suitable when your harness already exports the
-  invoking identity into the process environment.
+  invoking identity into the process environment. `agent_id_source` and
+  `session_id_source` may name two more variables; their values are carried as
+  `agent_id` and `session_id` on the audit line, in `--json` `identity` and in
+  the mint record's `caller`. An unset or empty one (a main thread has no
+  instance id) is omitted, not recorded as an empty string. Setting either with
+  `type: file` or with no type is a load error naming the key.
+- **Grade and no fallthrough.** An identity from this layer has grade `harness`
+  and is checked against the role's `entitled_identities` and `min_grade`.
+  Once the subject variable (or file) answers, mint never falls through to a
+  sidecar or the OS user in any local mint domain: an identity that is not
+  entitled is refused, not replaced. With the subject empty or unset the layer
+  declines and resolution continues as before.
+- **Migration.** `min_grade` previously did not apply to a configured identity.
+  A deployment that combines `attestation.configured` with a role whose
+  `min_grade` is `workload` now has that role refused for configured identities
+  (they are `harness`); lower the role's `min_grade` or deliver an assertion.
+  The `--json` `identity` block and the stderr audit line now also appear when
+  only `attestation.configured` is set.
 - `type: file` — Gatekeeper reads the attested identity from the file at
   `source` (trimmed of whitespace). Suitable when your harness writes the
   invoking identity to a known file outside the process environment.
@@ -1169,7 +1198,7 @@ the exit code are the mint's own, and stderr carries a line
 |-------|---------|
 | `time` | RFC 3339, UTC |
 | `role` | the role requested |
-| `caller` | the attested identity: `subject`, `source`, and `grade` when it came from an assertion; absent when no identity resolved |
+| `caller` | the attested identity: `subject`, `source`, and `grade` when it came from an assertion or the configured provider, plus `agent_id` and `session_id` when a configured env identity carries them (each omitted when absent); absent when no identity resolved |
 | `app_slug` | the App slug read from the broker |
 | `installation_id` | the installation id read from the broker |
 | `requested_repositories` | the repositories the token was scoped to (`[]` for all) |

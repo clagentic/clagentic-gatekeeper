@@ -47,11 +47,15 @@ const (
 // keeps: enough to tell two tokens apart, far too few to recover one.
 const fingerprintHexLen = 16
 
-// Caller is the attested identity a mint was requested for.
+// Caller is the attested identity a mint was requested for. AgentID and
+// SessionID are the instance and session ids of a configured env identity; each
+// is omitted when absent, so a record without them is unchanged.
 type Caller struct {
-	Subject string `json:"subject"`
-	Source  string `json:"source"`
-	Grade   string `json:"grade,omitempty"`
+	Subject   string `json:"subject"`
+	Source    string `json:"source"`
+	Grade     string `json:"grade,omitempty"`
+	AgentID   string `json:"agent_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // Record is one mint, written as one JSON object per line.

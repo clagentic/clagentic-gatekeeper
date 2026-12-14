@@ -75,6 +75,21 @@ func NewChain(cfg ChainConfig) (*Resolver, error) {
 	return NewResolver(providers...), nil
 }
 
+// NewPerSpawnResolver builds the Resolver DomainResolver.PerSpawn uses for a
+// local mint whose invocation expects a per-spawn source: the assertion
+// (when configured), the configured provider (when configured), then the
+// first sidecar. A nil argument is left out. The configured provider sits
+// before the sidecar so that once it answers, the sidecar is not read.
+func NewPerSpawnResolver(assertion, configured, firstSidecar Provider) *Resolver {
+	var providers []Provider
+	for _, p := range []Provider{assertion, configured, firstSidecar} {
+		if p != nil {
+			providers = append(providers, p)
+		}
+	}
+	return NewResolver(providers...)
+}
+
 // warnProvider reports each identity its inner provider resolves, then passes
 // it through unchanged.
 type warnProvider struct {

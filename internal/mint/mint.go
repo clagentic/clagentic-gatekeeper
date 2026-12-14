@@ -14,7 +14,9 @@
 //     role, fails closed before any broker read. An identity resolved from an
 //     Identity Assertion is instead entitled by its own role ceiling (the
 //     requested role must be in Identity.Roles) and must meet the role's
-//     MinGrade; EntitledIdentities then only narrows.
+//     MinGrade; EntitledIdentities then only narrows. An identity from the
+//     configured provider has grade harness: EntitledIdentities must name it
+//     and MinGrade must be met.
 //  2. Verifiable App-slug binding: after the broker resolves App credentials
 //     for the role, the App's actual slug (also broker-sourced) must match
 //     the role's configured expected slug. This is a verified equality
@@ -52,7 +54,8 @@ type RoleBinding struct {
 	// MinGrade is the lowest assertion grade that may mint this role:
 	// "workload" or "harness". Empty means "harness", which every valid
 	// assertion meets. It applies only to identities resolved from an
-	// Identity Assertion; no other provider has a grade.
+	// Identity Assertion or from the configured provider (grade harness); a
+	// sidecar or OS-user identity has no grade and min_grade does not apply.
 	MinGrade string
 
 	// AppSlug is the expected GitHub App slug this role's broker-resolved
@@ -114,6 +117,20 @@ func (b RoleBinding) checkAssertion(roleName string, id attestation.Identity) er
 	}
 	if len(b.EntitledIdentities) > 0 && !b.entitled(id.Subject) {
 		return fmt.Errorf("mint role %q: attested identity %q is not entitled to this role", roleName, id.Subject)
+	}
+	return nil
+}
+
+// checkConfigured applies the gates for an identity resolved from the
+// configured provider: entitled_identities must name the subject, and the
+// grade (harness) must meet the role's minimum. Both refuse before any broker
+// read.
+func (b RoleBinding) checkConfigured(roleName string, id attestation.Identity) error {
+	if !b.entitled(id.Subject) {
+		return fmt.Errorf("mint role %q: attested identity %q is not entitled to this role", roleName, id.Subject)
+	}
+	if min := b.minGrade(); gradeRank(id.Grade) < gradeRank(min) {
+		return fmt.Errorf("mint role %q: requires grade %q or higher, the configured identity %q is grade %q", roleName, min, id.Subject, id.Grade)
 	}
 	return nil
 }
@@ -184,9 +201,9 @@ type Service struct {
 	MintFunc func(context.Context, githubapp.MintRequest) (githubapp.Token, error)
 
 	// Audit, when set, receives one event per mint decision made for an
-	// identity resolved from an Identity Assertion, permitted or refused. It
-	// is never called for any other identity source, so a deployment without
-	// assertions sees no new output.
+	// identity resolved from an Identity Assertion or the configured provider,
+	// permitted or refused. It is never called for any other identity source,
+	// so a deployment with neither sees no new output.
 	Audit func(AuditEvent)
 
 	// Record, when set, receives one mintrecord.Record per mint, successful or
@@ -200,12 +217,16 @@ type Service struct {
 
 // AuditEvent records a mint decision for an assertion identity.
 type AuditEvent struct {
-	Role      string
-	Subject   string
-	Source    string
-	Grade     string
-	Issuer    string
-	Permitted bool
+	Role    string
+	Subject string
+	Source  string
+	Grade   string
+	Issuer  string
+	// InstanceID and SessionID are the attribution ids of a configured
+	// identity, empty when it carries none.
+	InstanceID string
+	SessionID  string
+	Permitted  bool
 	// Reason is the refusal, empty when Permitted.
 	Reason string
 }
@@ -310,12 +331,19 @@ func (s *Service) mintCore(ctx context.Context, domain attestation.Domain, roleN
 		*resolved = identity
 	}
 	tr.identity = &identity
-	if identity.Source == attestation.SourceAssertion {
+	if identity.Source == attestation.SourceAssertion || identity.Source == attestation.SourceConfigured {
 		// An assertion's roles are a ceiling the issuer set, so they replace
-		// entitled_identities as the entitlement; the list only narrows.
-		gateErr := binding.checkAssertion(roleName, identity)
+		// entitled_identities as the entitlement; the list only narrows. A
+		// configured identity has no ceiling: entitled_identities is its
+		// entitlement and min_grade applies.
+		var gateErr error
+		if identity.Source == attestation.SourceAssertion {
+			gateErr = binding.checkAssertion(roleName, identity)
+		} else {
+			gateErr = binding.checkConfigured(roleName, identity)
+		}
 		if s.Audit != nil {
-			ev := AuditEvent{Role: roleName, Subject: identity.Subject, Source: identity.Source, Grade: identity.Grade, Issuer: identity.Issuer, Permitted: gateErr == nil}
+			ev := AuditEvent{Role: roleName, Subject: identity.Subject, Source: identity.Source, Grade: identity.Grade, Issuer: identity.Issuer, InstanceID: identity.InstanceID, SessionID: identity.SessionID, Permitted: gateErr == nil}
 			if gateErr != nil {
 				ev.Reason = gateErr.Error()
 			}

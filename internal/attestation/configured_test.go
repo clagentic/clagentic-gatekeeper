@@ -42,6 +42,33 @@ func TestNewConfiguredProvider_MissingSource(t *testing.T) {
 	})
 }
 
+func TestNewConfiguredProvider_FileRejectsIDSources(t *testing.T) {
+	_, err := attestation.NewConfiguredProvider(attestation.ConfiguredConfig{Type: attestation.ConfiguredFile, Source: "/x", SessionIDSource: "V"})
+	if err == nil {
+		t.Fatal("expected error for file type with session_id_source")
+	}
+}
+
+func TestPerSpawnResolverUsesConfiguredBeforeSidecar(t *testing.T) {
+	t.Setenv("ATTESTATION_TEST_PS_VAR", "agent-x")
+	cp, err := attestation.NewConfiguredProvider(attestation.ConfiguredConfig{Type: attestation.ConfiguredEnv, Source: "ATTESTATION_TEST_PS_VAR"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar := failingProvider{}
+	id, err := attestation.NewPerSpawnResolver(nil, cp, sidecar).Resolve(context.Background())
+	if err != nil || id.Subject != "agent-x" {
+		t.Fatalf("Resolve() = %+v, %v; want the configured identity without reading the sidecar", id, err)
+	}
+}
+
+// failingProvider fails the test's resolve if it is ever consulted.
+type failingProvider struct{}
+
+func (failingProvider) Resolve(context.Context) (attestation.Identity, error) {
+	return attestation.Identity{}, errors.New("sidecar consulted")
+}
+
 func TestConfiguredProvider_Env(t *testing.T) {
 	const varName = "ATTESTATION_TEST_ENV_VAR_LR83549F"
 	os.Unsetenv(varName)
@@ -72,6 +99,27 @@ func TestConfiguredProvider_Env(t *testing.T) {
 		}
 		if id.Source != "configured" {
 			t.Errorf("Source = %q, want %q", id.Source, "configured")
+		}
+	})
+
+	t.Run("ids and grade", func(t *testing.T) {
+		const instVar, sessVar = "ATTESTATION_TEST_INSTANCE_VAR", "ATTESTATION_TEST_SESSION_VAR"
+		ip, err := attestation.NewConfiguredProvider(attestation.ConfiguredConfig{
+			Type: attestation.ConfiguredEnv, Source: varName, InstanceIDSource: instVar, SessionIDSource: sessVar,
+		})
+		if err != nil {
+			t.Fatalf("NewConfiguredProvider: %v", err)
+		}
+		t.Setenv(varName, "agent-x")
+		t.Setenv(instVar, "")
+		t.Setenv(sessVar, "sess-1")
+		id, err := ip.Resolve(context.Background())
+		if err != nil || id.Grade != attestation.GradeHarness || id.InstanceID != "" || id.SessionID != "sess-1" {
+			t.Fatalf("Resolve() = %+v, %v; want grade harness, no instance id, session id sess-1", id, err)
+		}
+		t.Setenv(instVar, "inst-1")
+		if id, _ = ip.Resolve(context.Background()); id.InstanceID != "inst-1" {
+			t.Errorf("InstanceID = %q, want inst-1", id.InstanceID)
 		}
 	})
 

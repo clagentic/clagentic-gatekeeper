@@ -91,6 +91,7 @@ func (e *Env) callerShapes() []shape {
 			out = append(out, shape{name: "mint-caller/" + f.id + "/" + configName(assertion), run: e.shapeCaller(f, assertion)})
 		}
 	}
+	out = append(out, shape{name: "mint-caller/configured-env-source", run: e.shapeConfiguredEnv})
 	// A daemon that passes no identity at all: only the OS-user provider can
 	// answer, and it is appended only under the explicit opt-in.
 	modes := []struct {
@@ -220,6 +221,69 @@ func checkScope(f callerForm, fx *callerFixture) error {
 	}
 	if f.broker == brokerOpenBao && fx.stub.loginCount() == 0 {
 		return fmt.Errorf("the secret store login was never made")
+	}
+	return nil
+}
+
+// shapeConfiguredEnv is a caller whose harness sets the configured subject,
+// instance and session variables in the mint child's own environment. Each case
+// is a deployment and an environment; wantErr empty means the mint must succeed
+// with the configured identity, otherwise it must be refused with that reason
+// before any credential is read.
+func (e *Env) shapeConfiguredEnv(ctx context.Context) error {
+	ids := []string{configuredVarInstance + "=inst-1", configuredVarSession + "=sess-1"}
+	cases := []struct {
+		name    string
+		spec    fixtureSpec
+		subject string
+		wantErr string
+	}{
+		{name: "permitted", spec: fixtureSpec{configured: true}, subject: configuredSubject},
+		{name: "below min_grade", spec: fixtureSpec{configured: true, minGrade: "workload"}, subject: configuredSubject, wantErr: "workload"},
+		{name: "not entitled", spec: fixtureSpec{configured: true}, subject: "example-other-caller", wantErr: "example-other-caller"},
+		// The sidecar's session variable is set, so mint treats the caller as a
+		// subagent; the configured identity is still the one used.
+		{name: "subagent with sidecar session", spec: fixtureSpec{configured: true, sidecar: true}, subject: configuredSubject},
+	}
+	for _, c := range cases {
+		fx, err := e.newCallerFixture(c.spec)
+		if err != nil {
+			return err
+		}
+		env := append(append([]string{}, fx.env...), configuredVarSubject+"="+c.subject)
+		res, err := e.gk(ctx, runOpts{Env: append(env, ids...)}, "mint", "--role", "builder", "--config", fx.cfgPath, "--json")
+		if err != nil {
+			fx.close()
+			return err
+		}
+		err = checkConfiguredCase(res, fx, c.subject, c.wantErr)
+		fx.close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.name, err)
+		}
+	}
+	return nil
+}
+
+func checkConfiguredCase(res procResult, fx *callerFixture, subject, wantErr string) error {
+	if wantErr != "" {
+		return checkRefused(res, fx, wantErr)
+	}
+	if res.Code != 0 {
+		return fmt.Errorf("mint exit %d: %.300s", res.Code, res.Stderr)
+	}
+	var out mintOutput
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		return fmt.Errorf("mint did not print JSON: %w", err)
+	}
+	id := out.Identity
+	if out.Token != mintToken || id == nil || id.Subject != subject || id.Source != "configured" || id.Grade != "harness" || id.AgentID != "inst-1" || id.SessionID != "sess-1" {
+		return fmt.Errorf("token %q identity %+v", out.Token, id)
+	}
+	for _, want := range []string{"mint audit:", `source="configured"`, `grade="harness"`, `agent_id="inst-1"`, `session_id="sess-1"`, "permitted=true"} {
+		if !strings.Contains(res.Stderr, want) {
+			return fmt.Errorf("the audit line lacks %q: %.300s", want, res.Stderr)
+		}
 	}
 	return nil
 }

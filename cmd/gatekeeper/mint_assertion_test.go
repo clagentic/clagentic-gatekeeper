@@ -228,8 +228,9 @@ func TestRunMintAssertionUnknownKeyIsHardErrorNotFallback(t *testing.T) {
 }
 
 // Acceptance: with no assertion configured, the configured provider and
-// entitled_identities mint exactly as before, even when the delivery variable
-// happens to be set, and --json carries no identity member.
+// entitled_identities mint even when the delivery variable happens to be set,
+// the bare output is unchanged, and --json carries the configured identity
+// (grade harness) with an audit line on stderr.
 func TestRunMintWithoutAssertionConfigIsUnchanged(t *testing.T) {
 	f := newAssertionFixture(t)
 	t.Setenv("GK_ASSERT_CONFIGURED_IDENTITY", "configured-caller")
@@ -249,14 +250,12 @@ func TestRunMintWithoutAssertionConfigIsUnchanged(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, has := raw["identity"]; has {
-		t.Errorf("--json gained an identity member without an assertion config: %s", stdout)
+	id, _ := raw["identity"].(map[string]any)
+	if id["subject"] != "configured-caller" || id["source"] != "configured" || id["grade"] != "harness" || len(id) != 3 {
+		t.Errorf("--json identity = %v, want the configured identity at grade harness and no ids", raw["identity"])
 	}
-	if len(raw) != 3 {
-		t.Errorf("--json members = %v, want token, expires_at, app_slug", raw)
-	}
-	if stderr != "" {
-		t.Errorf("stderr is not empty for a configured-provider mint: %q", stderr)
+	if !strings.Contains(stderr, `source="configured"`) || !strings.Contains(stderr, `grade="harness"`) || strings.Contains(stderr, "agent_id") {
+		t.Errorf("stderr = %q, want one audit line for the configured identity with no ids", stderr)
 	}
 
 	plain := captureStdout(t, func() {

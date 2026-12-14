@@ -115,7 +115,7 @@ server inside the harness; credentials come from the environment broker:
 | `mint/assertion-delivered-direct` | A delivered builder assertion mints builder; `--json` carries the identity and stderr carries the audit line naming subject and grade. |
 | `mint/assertion-delivered-under-command-wrapper` | The same through a `sh -c` wrapper. |
 | `mint/role-outside-assertion-refused` | The same assertion asked for another role is refused, naming both roles, and nothing is printed. |
-| `mint/no-assertion-configured-provider-unchanged` | With no assertion configured, the configured provider and `entitled_identities` mint; `--json` has no identity member and stderr is empty. |
+| `mint/no-assertion-configured-provider-harness-grade` | With no assertion configured, the configured env source and `entitled_identities` mint; `--json` carries the identity (source configured, grade harness) and stderr carries the audit line. |
 | `mint/tampered-assertion-refused` | A delivered assertion whose payload no longer matches its signature is refused. |
 
 Mint callers, always run. One shape per way a consumer invokes `gatekeeper mint`
@@ -135,6 +135,7 @@ named `mint-caller/<form>/<configuration>`:
 |------|------------|
 | `token-helper-<name>` | A configured token helper: the session environment inherited, no repository forwarded. The roles are builder, reviewer, merger and reader; one form passes `--json`; one passes no `--config`, so the working directory's `config.yaml` is read; `token-helper-health-probe` asks for a role the config does not know and must be refused before any identity or credential is touched. |
 | `direct-exec-<role>` | A script that executes the binary with `--repo` and `--config` and the secret-store login (`BROKER_ROLE_ID`, `BROKER_SECRET_ID`) in its environment, for builder, reviewer, merger, security and reader. The broker is the OpenBao broker against a stand-in inside the harness that checks the login, so the real login and read path runs; the token request must be scoped to the repository. |
+| `configured-env-source` | A harness that sets the configured subject, instance and session variables in the mint process's own environment (named `mint-caller/configured-env-source`, with no configuration suffix). Four cases: permitted, with the identity (source configured, grade harness, both ids) in `--json` and on the audit line; a role with `min_grade: workload` refused naming the grade; a subject no role entitles refused; and the sidecar session variable also set, where the configured identity is still the one used. Refusals read no credential. |
 | `daemon-no-identity-os-user-default` | A daemon that passes no identity at all, with no `allow_os_user` key. Nothing can answer, since the OS-user provider is off by default: the mint is refused as an unresolvable identity, nothing is printed, and no credential is read. |
 | `daemon-no-identity-os-user-explicit-false` | The same with `allow_os_user: false`: refused identically. |
 | `daemon-no-identity-os-user-explicit-true` | The same with `allow_os_user: true`: the OS-user provider answers, the mint succeeds, stderr carries the deprecation warning, and no assertion audit line is written. |

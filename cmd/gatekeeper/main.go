@@ -100,8 +100,9 @@ func usage() {
 // configured expectation itself, and it is empty when the role has no
 // App-slug binding configured (verification gate off for that role).
 //
-// Identity is present only when the deployment configures the assertion
-// provider, so a deployment without it keeps byte-identical --json output.
+// Identity is present only when the deployment configures the assertion or the
+// configured provider, so a deployment with neither keeps byte-identical
+// --json output.
 type mintResult struct {
 	Token     string        `json:"token"`
 	ExpiresAt string        `json:"expires_at"`
@@ -110,11 +111,14 @@ type mintResult struct {
 }
 
 // mintIdentity is the attested identity a token was minted for. Grade is empty
-// for an identity that does not come from an assertion.
+// for an identity that comes from neither an assertion nor the configured
+// provider. AgentID and SessionID are omitted when the identity carries none.
 type mintIdentity struct {
-	Subject string `json:"subject"`
-	Source  string `json:"source"`
-	Grade   string `json:"grade,omitempty"`
+	Subject   string `json:"subject"`
+	Source    string `json:"source"`
+	Grade     string `json:"grade,omitempty"`
+	AgentID   string `json:"agent_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // runMint parses flags, builds the service graph, and mints a token.
@@ -123,7 +127,7 @@ func runMint(args []string) error {
 	roleName := fs.String("role", "", "role to mint (required)")
 	repo := fs.String("repo", "", "repository to scope the token to (owner/name); omit for all installed repos")
 	cfgPath := fs.String("config", "config.yaml", "path to config.yaml")
-	jsonOutput := fs.Bool("json", false, "emit {token, expires_at, app_slug} JSON instead of the bare token string; app_slug is the broker-verified value, empty when the role has no App-slug binding configured; identity {subject, source, grade} is added when attestation.assertion is configured")
+	jsonOutput := fs.Bool("json", false, "emit {token, expires_at, app_slug} JSON instead of the bare token string; app_slug is the broker-verified value, empty when the role has no App-slug binding configured; identity {subject, source, grade, agent_id, session_id} is added when attestation.assertion or attestation.configured is configured")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -232,12 +236,15 @@ func runMint(args []string) error {
 		os.Exit(2)
 	}
 
+	configuredCfg := attestation.ConfiguredConfig{
+		Type:             attestation.ConfiguredType(cfg.Attestation.Configured.Type),
+		Source:           cfg.Attestation.Configured.Source,
+		InstanceIDSource: cfg.Attestation.Configured.AgentIDSource,
+		SessionIDSource:  cfg.Attestation.Configured.SessionIDSource,
+	}
 	resolver, err := attestation.NewChain(attestation.ChainConfig{
-		Assertion: assertionProvider,
-		Configured: attestation.ConfiguredConfig{
-			Type:   attestation.ConfiguredType(cfg.Attestation.Configured.Type),
-			Source: cfg.Attestation.Configured.Source,
-		},
+		Assertion:  assertionProvider,
+		Configured: configuredCfg,
 		Sidecars:   chainSidecars,
 		OmitOSUser: !cfg.Attestation.OSUserAllowed(),
 		OSUserWarn: func(id attestation.Identity) {
@@ -269,13 +276,17 @@ func runMint(args []string) error {
 		}
 		if perSpawnProvider != nil {
 			// A spawned subagent's assertion is delivered to it directly, so
-			// the assertion is tried first here too; an unset delivery then
-			// falls to the per-spawn sidecar and a MISS there still refuses.
-			perSpawn := []attestation.Provider{perSpawnProvider}
-			if assertionProvider != nil {
-				perSpawn = []attestation.Provider{assertionProvider, perSpawnProvider}
+			// the assertion is tried first here too; then the configured
+			// provider, whose answer is used without reading the sidecar; an
+			// unset configured source falls to the per-spawn sidecar and a
+			// MISS there still refuses.
+			configuredProvider, err := attestation.NewConfiguredProvider(configuredCfg)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "attestation: build per-spawn resolver: %v\n", err)
+				recordRefusal(writeRecord, *roleName, nil)
+				os.Exit(2)
 			}
-			domainResolver.PerSpawn = attestation.NewResolver(perSpawn...)
+			domainResolver.PerSpawn = attestation.NewPerSpawnResolver(assertionProvider, configuredProvider, perSpawnProvider)
 		}
 	}
 
@@ -308,10 +319,19 @@ func runMint(args []string) error {
 		Bindings:       bindings,
 		DomainResolver: domainResolver,
 		// The audit line goes to stderr so stdout stays the token contract. It
-		// is emitted only for assertion identities (see mint.Service.Audit).
+		// is emitted only for assertion and configured identities (see mint.Service.Audit).
 		Audit: func(ev mint.AuditEvent) {
-			fmt.Fprintf(os.Stderr, "mint audit: subject=%q source=%q grade=%q issuer=%q role=%q permitted=%v reason=%q\n",
-				ev.Subject, ev.Source, ev.Grade, ev.Issuer, ev.Role, ev.Permitted, ev.Reason)
+			// The ids are appended only when present, so an audit line for an
+			// identity without them is unchanged.
+			ids := ""
+			if ev.InstanceID != "" {
+				ids += fmt.Sprintf(" agent_id=%q", ev.InstanceID)
+			}
+			if ev.SessionID != "" {
+				ids += fmt.Sprintf(" session_id=%q", ev.SessionID)
+			}
+			fmt.Fprintf(os.Stderr, "mint audit: subject=%q source=%q grade=%q issuer=%q role=%q permitted=%v reason=%q%s\n",
+				ev.Subject, ev.Source, ev.Grade, ev.Issuer, ev.Role, ev.Permitted, ev.Reason, ids)
 		},
 		Record: writeRecord,
 	}
@@ -343,8 +363,11 @@ func runMint(args []string) error {
 			ExpiresAt: token.ExpiresAt.Format(time.RFC3339),
 			AppSlug:   token.AppSlug,
 		}
-		if assertionProvider != nil {
-			out.Identity = &mintIdentity{Subject: res.Identity.Subject, Source: res.Identity.Source, Grade: res.Identity.Grade}
+		if assertionProvider != nil || configuredCfg.Type != attestation.ConfiguredNone {
+			out.Identity = &mintIdentity{
+				Subject: res.Identity.Subject, Source: res.Identity.Source, Grade: res.Identity.Grade,
+				AgentID: res.Identity.InstanceID, SessionID: res.Identity.SessionID,
+			}
 		}
 		return json.NewEncoder(os.Stdout).Encode(out)
 	}

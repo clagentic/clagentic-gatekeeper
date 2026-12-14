@@ -80,7 +80,7 @@ func (s *Service) buildRecord(roleName string, repos []string, tr *trace, token 
 		RequestedPermissions: tr.permissions,
 	}
 	if tr.identity != nil {
-		rec.Caller = &mintrecord.Caller{Subject: tr.identity.Subject, Source: tr.identity.Source, Grade: tr.identity.Grade}
+		rec.Caller = &mintrecord.Caller{Subject: tr.identity.Subject, Source: tr.identity.Source, Grade: tr.identity.Grade, AgentID: tr.identity.InstanceID, SessionID: tr.identity.SessionID}
 	}
 	if err != nil {
 		rec.Outcome = mintrecord.OutcomeError
