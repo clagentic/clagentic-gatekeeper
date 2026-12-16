@@ -156,6 +156,23 @@ gatekeeper mint --role builder --repo owner/name
 
 A consumer (e.g. an agent dispatcher) calls `gatekeeper mint --role <role>` with the role mapped to its agent, then uses the returned token for the git/API operations that role permits.
 
+### Editing the config
+
+```bash
+# Show what would change; writes nothing.
+gatekeeper config set --config config.yaml --check roles.builder.min_grade=workload
+
+# Apply it: backs up the file, writes atomically, reads it back.
+gatekeeper config set --config config.yaml roles.builder.min_grade=workload
+
+# Read keys back; --json for one object.
+gatekeeper config get --config config.yaml [--json] [KEY...]
+```
+
+Settable keys: `attestation.configured.{type,source,agent_id_source,session_id_source}`,
+`roles.<role>.entitled_identities` and `roles.<role>.min_grade`. See
+[`docs/SETUP.md`](docs/SETUP.md#editing-the-mint-config-gatekeeper-config).
+
 ### A2A (agent-to-agent) tokens
 
 ```bash

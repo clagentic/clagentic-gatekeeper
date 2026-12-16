@@ -487,8 +487,9 @@ type RoleConfig struct {
 	EntitledIdentities []string `yaml:"entitled_identities,omitempty"`
 
 	// MinGrade is the lowest Identity Assertion grade that may mint this role:
-	// "workload" or "harness" (default). Ignored for identities that do not
-	// come from an assertion.
+	// "workload" or "harness" (default). It applies to every graded identity:
+	// one from an assertion, and one from attestation.configured, which is
+	// graded harness. It is ignored for an identity no layer grades.
 	MinGrade string `yaml:"min_grade,omitempty"`
 
 	// AppSlug is the expected GitHub App slug this role's broker-resolved App
@@ -513,7 +514,16 @@ func Load(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
+	return LoadBytes(path, data)
+}
 
+// LoadBytes is Load for a document already in memory. name is what error
+// messages call the document. A caller that edits a config checks the edited
+// bytes with it before anything is written, through the same validation every
+// command applies on load.
+func LoadBytes(name string, data []byte) (*Config, error) {
+	path := name
+	var err error
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
