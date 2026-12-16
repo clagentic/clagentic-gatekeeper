@@ -1,0 +1,8 @@
+dispositions:
+  - path: "cmd/gatekeeper/config_cmd.go"
+    rule_id: released-tool.4
+    kind: false_positive
+    rationale: "entitled_identities is a documented user-controlled setting, which the rule's own second sentence allows, and config set is a generic config writer that names no consumer. Declined at lr-aebb5e seq 3, accepted by ROCI 193."
+    by: holden
+    at: 2026-12-16
+    fingerprint: "fp2:5c9b522a02d29d0e"
