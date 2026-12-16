@@ -49,6 +49,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "config":
+		os.Exit(runConfig(os.Args[2:], os.Stdout, os.Stderr))
 	case "hook":
 		os.Exit(runHook(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "hooks-install", "render-agent", "self-check", "serve-restart", "serve-install", "serve-revert":
@@ -88,6 +90,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  hook process --socket <path> [--definition <name>] [--origin <origin>]   (prints "+hookEnvName+"=<dir> for a launcher's child)")
 	fmt.Fprintln(os.Stderr, "  hooks-install --runtime claude-code --settings <path> --socket <path> [--mode warn|enforce] [--remove] [--dry-run]")
 	fmt.Fprintln(os.Stderr, "  render-agent --runtime claude-code [--definitions-dir <dir>] <definition>")
+	fmt.Fprintln(os.Stderr, "  config set --config <path> [--check] KEY=VALUE...   (set attestation.configured.{type,source,agent_id_source,session_id_source}, roles.<role>.entitled_identities=[a, b] or roles.<role>.min_grade; backs up, then writes atomically)")
+	fmt.Fprintln(os.Stderr, "  config get --config <path> [--json] [KEY...]   (read the same keys; no KEY lists them all)")
 	fmt.Fprintln(os.Stderr, "  version [--json]   (source commit, commit_source and dirty flag the binary was built from)")
 }
 

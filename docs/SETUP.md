@@ -1166,6 +1166,87 @@ and is not reported. The removed `identity.operator_*` keys keep their own
 warning and are not reported twice. A config with no unknown key writes
 nothing, so a caller that requires an empty stderr from `mint` is unaffected.
 
+## Editing the mint config (`gatekeeper config`)
+
+`gatekeeper config set` and `gatekeeper config get` change and read a small,
+fixed set of keys in the config file, so a scripted or reviewed step can set
+identity configuration without a hand edit.
+
+```
+gatekeeper config set --config <path> [--check] KEY=VALUE...
+gatekeeper config get --config <path> [--json] [KEY...]
+```
+
+`--config` is required: a writer has no default file.
+
+### Keys
+
+| Key | Value |
+|-----|-------|
+| `attestation.configured.type` | `env` or `file` |
+| `attestation.configured.source` | the variable name (`env`) or the absolute file path (`file`) |
+| `attestation.configured.agent_id_source` | a variable name; `env` type only |
+| `attestation.configured.session_id_source` | a variable name; `env` type only |
+| `roles.<role>.entitled_identities` | the whole list, as a YAML flow sequence: `[a, b]` |
+| `roles.<role>.min_grade` | `workload` or `harness` |
+
+Any other key is refused, and the refusal names the supported keys. A role
+that is not in the file is refused: the command does not create roles. An
+empty value on a scalar key (`roles.<role>.min_grade=`) removes the key. A list
+is replaced as a whole; its order is kept, a duplicate or empty entry is
+refused, and `[]` is allowed. A list may carry the plain subject next to the
+prefixed one (`[agent:name, name]`): each attestation provider matches the form
+it produces, so one list serves both.
+
+### What a run does
+
+1. The file must load through the same loader every command uses. A symlink is
+   refused, since a rename would replace the link and not the file it points
+   to. The edited document must load too, and `min_grade` must be a known
+   grade, or nothing is written.
+2. One line per key, in the order given: `KEY: OLD -> NEW`, or
+   `KEY: unchanged (VALUE)`. An absent key reads `(unset)`.
+3. When no key changes, nothing is written: no file, no backup, no temporary
+   file, and the modification time stays.
+4. Otherwise the prior bytes are saved to `<path>.bak-<UTC stamp>` (such as
+   `config.yaml.bak-20060102T150405Z`) with the file's mode, the new document is
+   written to a temporary file in the same directory, flushed to disk and
+   renamed over the file, keeping its mode and owner, and the file is read back
+   through the loader. When a key does not read back as requested, the prior
+   bytes are restored and the command exits non-zero naming the key.
+
+`--check` does the validation and prints each line prefixed with `check: `,
+then writes nothing. It exits 0 whether or not a change is pending, so a caller
+that needs to know compares the lines.
+
+```
+$ gatekeeper config set --config /path/to/config.yaml --check \
+    attestation.configured.type=env attestation.configured.source=IDENTITY_VAR \
+    roles.builder.entitled_identities='[agent:name, name]'
+check: attestation.configured.type: (unset) -> env
+check: attestation.configured.source: (unset) -> IDENTITY_VAR
+check: roles.builder.entitled_identities: [agent:name] -> [agent:name, name]
+```
+
+Comments in the file are kept. The file is re-encoded, so indentation is
+normalised to two spaces and a changed list is written in flow style.
+
+`config get` prints one `KEY: VALUE` line per key, or just the value when one
+key is named. With no key it prints every readable key: the four
+`attestation.configured` keys, then both role keys for each role in the file.
+`--json` prints one object, with `null` for an unset key. These are the only
+values it prints.
+
+Exit status: 0 on success, 1 when a value, a key or the file is refused, 2 for
+a usage error such as a missing `--config`.
+
+### No reload
+
+`gatekeeper mint` loads its config on every call, so a changed key applies to
+the next mint. `gatekeeper serve` reads only the `identity` section, once at
+start, and none of the keys above; changing them needs no serve restart or
+reload.
+
 ## The mint record
 
 When a GitHub App write is denied, the question is what the App was actually
