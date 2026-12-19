@@ -63,11 +63,15 @@ func serveCtx(ctx context.Context, args []string, stderr io.Writer) error {
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	socket := fs.String("socket", "", "unix socket to listen on (default identity.socket_path, then "+identity.DefaultSocketPath+")")
-	cfgPath := fs.String("config", "config.yaml", "path to config.yaml")
+	cfgFlag := fs.String("config", "", configFlagUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg, err := loadConfig(*cfgPath, log)
+	cfgPath, err := resolveConfigPath(*cfgFlag, log)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg, err := loadConfig(cfgPath, log)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

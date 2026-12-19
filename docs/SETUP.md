@@ -248,6 +248,39 @@ ratified, tome #701), and is a separate setting in that consumer repo's own
 Gatekeeper's own `config.yaml` described here — this doc covers only what
 Gatekeeper itself consumes.
 
+## Config file location
+
+`gatekeeper mint`, `mint-a2a` and `serve` take `--config <path>`. When it is
+absent they use the first of these that applies:
+
+| Order | Source | Notes |
+|---|---|---|
+| 1 | `--config <path>` | Always wins. Prints no deprecation line. |
+| 2 | `CLAGENTIC_GATEKEEPER_CONFIG` | When set and non-empty. A set variable naming a missing file is an error that names the variable. |
+| 3 | `./config.yaml` | Deprecated. Used as before when it exists in the working directory, with one stderr line that names the standard files and, if one exists, the one that would have been used. |
+| 4 | `~/.config/clagentic/gatekeeper/config.yaml` | The user config directory (`$XDG_CONFIG_HOME` when set). |
+| 5 | `/etc/clagentic/gatekeeper/config.yaml` | System-wide. |
+
+When none exists the command exits non-zero and names every path it tried.
+
+`./config.yaml` ranks above the standard files so a caller that works today
+keeps reading the same file. The deprecation line shows which callers still rely
+on it. A later release will remove it.
+
+Commands whose `--config` is optional or required with no default keep that
+behaviour: `config set`, `config get`, `mint-record summary`, `self-check`,
+`serve-restart`, `serve-install`, `issue-session`, `issue-child` and the `hook`
+commands do not use this chain.
+
+### Migration
+
+A script that reads the bare `GATEKEEPER_CONFIG` variable is not read by
+Gatekeeper; set `CLAGENTIC_GATEKEEPER_CONFIG` instead. The known consumer is
+crew-manifest `scripts/_bao_client.py` (line 826, `GATEKEEPER_CONFIG`), which
+should switch to `CLAGENTIC_GATEKEEPER_CONFIG`. A caller that relies on
+`./config.yaml` keeps working and prints the deprecation line; move the file to
+the user or system path, or pass `--config`, to silence it.
+
 ## The built-in fallback — off by default
 
 The **built-in fallback** is the OS-reported invoking user
