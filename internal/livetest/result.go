@@ -1,7 +1,7 @@
 // Package livetest drives the real gatekeeper binary through the caller shapes
-// of the issuer and its runtime adapters, in a private temporary directory, and
+// of the issuer and the mint command, in a private temporary directory, and
 // reports one machine-readable result per shape. It assumes nothing about the
-// host: every agent runtime is optional and a missing one skips its shapes.
+// host beyond a Go toolchain or a prebuilt binary.
 package livetest
 
 import (

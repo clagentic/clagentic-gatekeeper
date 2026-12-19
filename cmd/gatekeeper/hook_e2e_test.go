@@ -44,9 +44,9 @@ func TestConfigMigrateThenMintThroughTheBuiltBinary(t *testing.T) {
 	}
 }
 
-// buildGatekeeper compiles the real binary: the hooks are separate processes,
-// and the issuer attests them by their executable and parent chain, so only a
-// built binary exercises the binding that matters.
+// buildGatekeeper compiles the real binary: the process adapter is a separate
+// process, and the issuer attests it by its executable and parent chain, so only
+// a built binary exercises the binding that matters.
 func buildGatekeeper(t *testing.T) string {
 	t.Helper()
 	goBin, err := exec.LookPath("go")
@@ -105,8 +105,8 @@ type hookRun struct {
 
 func runBinary(t *testing.T, stdin string, name string, args ...string) hookRun {
 	t.Helper()
-	// A bound, so a hook that hangs (for example after serve exited early) fails
-	// the test instead of stalling the suite.
+	// A bound, so a command that hangs (for example after serve exited early)
+	// fails the test instead of stalling the suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -144,152 +144,36 @@ func claimsOf(t *testing.T, dir string) map[string]any {
 	return c
 }
 
-func dirFromRewrite(t *testing.T, stdout string) (dir, command string) {
-	t.Helper()
-	var reply struct {
-		Specific struct {
-			Decision string `json:"permissionDecision"`
-			Updated  struct {
-				Command string `json:"command"`
-			} `json:"updatedInput"`
-		} `json:"hookSpecificOutput"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &reply); err != nil {
-		t.Fatalf("reply %q: %v", stdout, err)
-	}
-	if reply.Specific.Decision != "" {
-		t.Fatalf("decision %q", reply.Specific.Decision)
-	}
-	command = reply.Specific.Updated.Command
-	rest, ok := strings.CutPrefix(command, "export CLAGENTIC_IDENTITY_DIR=")
-	if !ok {
-		t.Fatalf("command %q", command)
-	}
-	dir, _, _ = strings.Cut(rest, "; ")
-	return dir, command
-}
-
-// The whole path against a real serve: separate hook processes under one
-// runtime (the test process), one of them behind a `sh -c` wrapper.
-func TestHooksAgainstARealServe(t *testing.T) {
+// The process adapter against a real serve: a launcher gets its child's
+// assignment before exec.
+func TestHookProcessAgainstARealServe(t *testing.T) {
 	bin := buildGatekeeper(t)
 	dir, key, defs := identityDeployment(t)
 	sock := filepath.Join(dir, "id.sock")
 	cfg := writeConfig(t, dir, "identity:\n  key_path: "+key+"\n  definitions_dir: "+defs+"\n  spawn_root: "+filepath.Join(dir, "spawn")+"\n")
 	startServeProcess(t, bin, cfg, sock)
-	state := filepath.Join(t.TempDir(), "state")
-	common := []string{"--socket", sock, "--state-dir", state, "--mode", "enforce"}
-	hookArgs := func(event string) []string {
-		return append([]string{"hook", "claude-code", event}, common...)
-	}
 
-	r := runBinary(t, `{"hook_event_name":"SessionStart","session_id":"s1","source":"startup"}`, bin, hookArgs("session-start")...)
-	if r.code != 0 || r.stdout != "" {
-		t.Fatalf("session-start: %+v", r)
-	}
-	r = runBinary(t, `{"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"a1","agent_type":"example-builder"}`, bin, hookArgs("subagent-start")...)
-	if r.code != 0 || r.stdout != "" {
-		t.Fatalf("subagent-start: %+v", r)
-	}
-	// A second subagent's start, through a command wrapper as a runtime that runs
-	// hooks with `sh -c` would.
-	wrapped := append([]string{"-c", `"$0" "$@"; echo wrapped >&2`, bin}, hookArgs("subagent-start")...)
-	r = runBinary(t, `{"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"a2","agent_type":"example-builder"}`, "sh", wrapped...)
-	if r.code != 0 || r.stdout != "" {
-		t.Fatalf("wrapped subagent-start: %+v", r)
-	}
-
-	call := func(agent string) (string, string) {
-		payload := `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo one; rm -f x && echo {0,600}"}}`
-		if agent != "" {
-			payload = `{"hook_event_name":"PreToolUse","session_id":"s1","agent_id":"` + agent + `","agent_type":"example-builder","tool_name":"Bash","tool_input":{"command":"echo one; rm -f x && echo {0,600}"}}`
-		}
-		r := runBinary(t, payload, bin, hookArgs("pre-tool-use-bash")...)
-		if r.code != 0 {
-			t.Fatalf("pre-tool-use-bash: %+v", r)
-		}
-		return dirFromRewrite(t, r.stdout)
-	}
-	mainDir, command := call("")
-	if !strings.HasSuffix(command, "; echo one; rm -f x && echo {0,600}") {
-		t.Fatalf("the original command was altered: %q", command)
-	}
-	a1, _ := call("a1")
-	a2, _ := call("a2")
-	if mainDir == a1 || a1 == a2 || mainDir == a2 {
-		t.Fatalf("directories are shared: %s %s %s", mainDir, a1, a2)
-	}
-	mc, ac := claimsOf(t, mainDir), claimsOf(t, a1)
-	if mc["grade"] != "workload" || ac["grade"] != "harness" || ac["spawn"] != "a1" || mc["sid"] != ac["sid"] {
-		t.Fatalf("claims main=%v child=%v", mc, ac)
-	}
-	act := ac["act"].(map[string]any)
-	if act["sub"] != "agent:example-builder" {
-		t.Fatalf("child actor %v", act)
-	}
-	// The runtime id is the process that owns the session (this test binary), not
-	// the short-lived hook process.
-	rt := mc["rt"].(map[string]any)["id"].(string)
-	if rt == "gatekeeper" || rt == "" {
-		t.Fatalf("the assertion names the hook as its runtime: %v", mc["rt"])
-	}
-
-	r = runBinary(t, `{"hook_event_name":"SubagentStop","session_id":"s1","agent_id":"a1"}`, bin, hookArgs("subagent-stop")...)
-	if r.code != 0 || r.stdout != "" {
-		t.Fatalf("subagent-stop: %+v", r)
-	}
-	// A stop leaves the directory to expiry and the reaper: a stopped agent can be
-	// resumed with the same agent_id, so a later call with no new start is
-	// delivered the same directory.
-	if _, err := os.Stat(a1); err != nil {
-		t.Fatalf("the stopped agent's directory was removed: %v", err)
-	}
-	if _, err := os.Stat(a2); err != nil {
-		t.Fatalf("a sibling's directory was removed: %v", err)
-	}
-	if again, _ := call("a1"); again != a1 {
-		t.Fatalf("a call by the stopped agent got %s, want its own directory %s", again, a1)
-	}
-	if _, err := os.Stat(mainDir); err != nil {
-		t.Fatalf("the session's directory was removed: %v", err)
-	}
-
-	// The process adapter: a launcher gets its child's assignment before exec.
-	r = runBinary(t, "", bin, "hook", "process", "--socket", sock, "--definition", "example-builder")
+	r := runBinary(t, "", bin, "hook", "process", "--socket", sock, "--definition", "example-builder")
 	line := strings.TrimSpace(r.stdout)
 	procDir, ok := strings.CutPrefix(line, "CLAGENTIC_IDENTITY_DIR=")
 	if r.code != 0 || !ok || strings.Count(r.stdout, "\n") != 1 || strings.Contains(r.stdout, "CLAGENTIC_IDENTITY_UNAVAILABLE") {
 		t.Fatalf("hook process: %+v", r)
 	}
-	if c := claimsOf(t, procDir); c["grade"] != "workload" {
+	c := claimsOf(t, procDir)
+	if c["grade"] != "workload" {
 		t.Fatalf("process claims %v", c)
 	}
-	act = claimsOf(t, procDir)["act"].(map[string]any)
+	act := c["act"].(map[string]any)
 	if act["sub"] != "agent:example-builder" {
 		t.Fatalf("launcher-declared definition: %v", act)
 	}
 }
 
-func TestHookFailsOpenWithoutAnIssuer(t *testing.T) {
+func TestHookProcessWithoutAnIssuerSignalsWhy(t *testing.T) {
 	bin := buildGatekeeper(t)
-	state := filepath.Join(t.TempDir(), "state")
 	sock := filepath.Join(t.TempDir(), "absent.sock")
-	args := []string{"hook", "claude-code", "pre-tool-use-bash", "--socket", sock, "--state-dir", state, "--mode", "enforce"}
-	payload := `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"make build"}}`
-	r := runBinary(t, payload, bin, args...)
-	if r.code != 0 || r.stdout != "" {
-		t.Fatalf("%+v", r)
-	}
-	r = runBinary(t, `{"hook_event_name":"SessionStart","session_id":"s1"}`, bin, append([]string{"hook", "claude-code", "session-start", "--socket", sock, "--state-dir", state}, "--mode", "enforce")...)
-	if r.code != 0 || r.stdout != "" {
-		t.Fatalf("session-start without an issuer: %+v", r)
-	}
-	raw, err := os.ReadFile(filepath.Join(state, "hook.log"))
-	if err != nil || !strings.Contains(string(raw), "absent.sock") {
-		t.Fatalf("the failure was not logged: %q %v", raw, err)
-	}
 	// A launcher is told: the process adapter fails loudly and signals why.
-	r = runBinary(t, "", bin, "hook", "process", "--socket", sock)
+	r := runBinary(t, "", bin, "hook", "process", "--socket", sock)
 	if r.code == 0 || r.code == 2 || r.stdout != "CLAGENTIC_IDENTITY_UNAVAILABLE=issuer_unavailable\n" || r.stderr == "" {
 		t.Fatalf("hook process without an issuer: %+v", r)
 	}
@@ -331,142 +215,79 @@ func TestHookProcessUnavailabilitySignal(t *testing.T) {
 	}
 	for _, c := range cases {
 		var out, errb bytes.Buffer
-		code := runHook(c.args(), strings.NewReader(""), &out, &errb)
+		code := runHook(c.args(), &out, &errb)
 		if code == 0 || code == 2 || out.String() != c.stdout || strings.Contains(out.String(), "CLAGENTIC_IDENTITY_DIR") || errb.Len() == 0 {
 			t.Errorf("%s: code %d stdout %q stderr %q", c.name, code, out.String(), errb.String())
 		}
 	}
 }
 
-func TestHookRefusesNoSocketAndHumanOrigin(t *testing.T) {
+func TestHookProcessRefusesHumanOrigin(t *testing.T) {
 	var out, errb bytes.Buffer
-	state := t.TempDir()
-	if code := runHook([]string{"claude-code", "session-start", "--state-dir", state}, strings.NewReader(`{"session_id":"s1"}`), &out, &errb); code != 0 || out.Len() != 0 {
-		t.Fatalf("no socket: code %d out %q", code, out.String())
-	}
-	raw, _ := os.ReadFile(filepath.Join(state, "hook.log"))
-	if !strings.Contains(string(raw), "no socket") {
-		t.Fatalf("log %q", raw)
-	}
-	for _, args := range [][]string{
-		{"claude-code", "session-start", "--state-dir", state, "--socket", "/x", "--origin", "human"},
-		{"process", "--socket", "/x", "--origin", "human"},
-	} {
-		out.Reset()
-		errb.Reset()
-		code := runHook(args, strings.NewReader(`{"session_id":"s1"}`), &out, &errb)
-		if args[0] == "process" {
-			// The launcher adapter fails loudly, with a non-blocking code.
-			if code == 0 || code == 2 || !strings.Contains(errb.String(), "human") {
-				t.Errorf("%v: code %d stderr %q", args, code, errb.String())
-			}
-			continue
-		}
-		// An event hook never blocks: it exits 0 and logs the constant message.
-		raw, _ := os.ReadFile(filepath.Join(state, "hook.log"))
-		if code != 0 || out.Len() != 0 || !strings.Contains(string(raw), "origin human is never requested") {
-			t.Errorf("%v: code %d out %q log %q", args, code, out.String(), raw)
-		}
+	// The launcher adapter fails loudly, with a non-blocking code.
+	code := runHook([]string{"process", "--socket", "/x", "--origin", "human"}, &out, &errb)
+	if code == 0 || code == 2 || !strings.Contains(errb.String(), "human") {
+		t.Errorf("code %d stderr %q", code, errb.String())
 	}
 }
 
-// Every early-return path of a registered hook exits 0 with no decision; nothing
-// gatekeeper decides on its own exits 2.
-func TestEveryHookReturnPathFailsOpen(t *testing.T) {
-	state := t.TempDir()
-	cases := map[string][]string{
-		"no event":            {"claude-code"},
-		"unknown event":       {"claude-code", "no-such-event", "--state-dir", state, "--socket", "/x"},
-		"bad flag":            {"claude-code", "session-start", "--bogus"},
-		"help":                {"claude-code", "session-start", "-h"},
-		"bad mode":            {"claude-code", "session-start", "--state-dir", state, "--socket", "/x", "--mode", "loud"},
-		"relative state dir":  {"claude-code", "session-start", "--state-dir", "relative", "--socket", "/x"},
-		"missing state dir":   {"claude-code", "session-start", "--socket", "/x"},
-		"origin human":        {"claude-code", "session-start", "--state-dir", state, "--socket", "/x", "--origin", "human"},
-		"no socket":           {"claude-code", "pre-tool-use-bash", "--state-dir", state},
-		"bad config":          {"claude-code", "pre-tool-use-bash", "--state-dir", state, "--config", filepath.Join(state, "absent.yaml")},
-		"non-positive budget": {"claude-code", "pre-tool-use-bash", "--state-dir", state, "--socket", "/x", "--timeout", "0s"},
-		"issuer absent":       {"claude-code", "subagent-start", "--state-dir", state, "--socket", filepath.Join(state, "absent.sock")},
-	}
-	for name, args := range cases {
-		for _, stdin := range []string{`{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"make build"}}`, "not json", ""} {
-			var out, errb bytes.Buffer
-			if code := runHook(args, strings.NewReader(stdin), &out, &errb); code != 0 || out.Len() != 0 {
-				t.Errorf("%s (stdin %q): code %d stdout %q", name, stdin, code, out.String())
-			}
-		}
-	}
-	// The dispatcher itself never answers 2 either.
-	for _, args := range [][]string{nil, {"nope"}, {"process", "--bogus"}} {
+// The dispatcher never answers 2, a blocking verdict in a runtime's hook
+// protocol.
+func TestHookDispatcherNeverAnswersTwo(t *testing.T) {
+	for _, args := range [][]string{nil, {"nope"}, {"process", "--bogus"}, {"claude-code", "session-start"}} {
 		var out, errb bytes.Buffer
-		if code := runHook(args, strings.NewReader(""), &out, &errb); code == 2 || code == 0 {
+		if code := runHook(args, &out, &errb); code == 2 || code == 0 {
 			t.Errorf("%v: code %d", args, code)
 		}
 	}
 }
 
-// With a composed upstream registered, a gatekeeper failure still lets the
-// upstream's verdict through byte for byte.
-func TestComposedUpstreamSpeaksWhenGatekeeperCannotDoItsPart(t *testing.T) {
-	up := filepath.Join(t.TempDir(), "up.sh")
-	reply := `{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"command":"export STAMP=1; ls"}}}`
-	if err := os.WriteFile(up, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s' '"+reply+"'\n"), 0o755); err != nil {
+// The removed commands, through the built binary with real argv: each exits
+// non-zero, names the removal and the migration section, writes nothing to
+// stdout a runtime could read as a decision, creates no state directory and
+// leaves a settings file as it was.
+func TestRemovedHookAdapterCommands(t *testing.T) {
+	bin := buildGatekeeper(t)
+	work := t.TempDir()
+	state := filepath.Join(work, "state")
+	settings := filepath.Join(work, "settings.json")
+	original := []byte(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/opt/other/guard.py"}]}]}}`)
+	if err := os.WriteFile(settings, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, args := range map[string][]string{
-		"no socket":      {"claude-code", "pre-tool-use-bash", "--state-dir", t.TempDir(), "--compose", up, "--mode", "enforce"},
-		"bad mode":       {"claude-code", "pre-tool-use-bash", "--state-dir", t.TempDir(), "--socket", "/x", "--compose", up, "--mode", "loud"},
-		"relative state": {"claude-code", "pre-tool-use-bash", "--state-dir", "rel", "--socket", "/x", "--compose", up, "--mode", "enforce"},
-		"bad timeout":    {"claude-code", "pre-tool-use-bash", "--socket", "/x", "--compose", up, "--timeout", "0s"},
+	absentSettings := filepath.Join(work, "absent-settings.json")
+	bashPayload := `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"make build"}}`
+	for _, c := range []struct {
+		name  string
+		stdin string
+		args  []string
+	}{
+		{"session-start", `{"hook_event_name":"SessionStart","session_id":"s1"}`, []string{"hook", "claude-code", "session-start", "--socket", "/x", "--state-dir", state}},
+		{"subagent-start", `{"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"a1"}`, []string{"hook", "claude-code", "subagent-start", "--socket", "/x", "--state-dir", state}},
+		{"pre-tool-use-bash", bashPayload, []string{"hook", "claude-code", "pre-tool-use-bash", "--socket", "/x", "--state-dir", state, "--mode", "enforce"}},
+		{"user-prompt-submit", `{"session_id":"s1"}`, []string{"hook", "claude-code", "user-prompt-submit", "--socket", "/x", "--state-dir", state, "--refresh-below", "10m"}},
+		{"subagent-stop", `{"session_id":"s1","agent_id":"a1"}`, []string{"hook", "claude-code", "subagent-stop", "--socket", "/x", "--state-dir", state}},
+		{"no event, no stdin", "", []string{"hook", "claude-code"}},
+		{"unknown event, no stdin", "", []string{"hook", "claude-code", "no-such-event", "--state-dir", state}},
+		{"hooks-install", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--socket", "/x", "--state-dir", state, "--binary", "/opt/gk/gatekeeper"}},
+		{"hooks-install --remove", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--remove"}},
+		{"hooks-install --dry-run", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--socket", "/x", "--dry-run"}},
+		{"hooks-install into a new file", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", absentSettings, "--socket", "/x"}},
+		{"hooks-install with no flags", "", []string{"hooks-install"}},
 	} {
-		var out, errb bytes.Buffer
-		code := runHook(args, strings.NewReader(`{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"ls"}}`), &out, &errb)
-		if code != 0 || out.String() != reply {
-			t.Errorf("%s: code %d stdout %q", name, code, out.String())
+		r := runBinary(t, c.stdin, bin, c.args...)
+		if r.code == 0 || r.code == 2 || r.stdout != "" || !strings.Contains(r.stderr, "was removed") || !strings.Contains(r.stderr, "docs/SETUP.md") {
+			t.Errorf("%s: %+v", c.name, r)
 		}
 	}
-}
-
-func TestHooksInstallTwiceChangesNothingTheSecondTime(t *testing.T) {
-	settings := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(settings, []byte(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/opt/other/guard.py"}]}]}}`), 0o600); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("a removed command created the state directory: %v", err)
 	}
-	args := []string{"--runtime", "claude-code", "--settings", settings, "--socket", "/run/gk/id.sock", "--state-dir", "/var/cache/gk", "--binary", "/opt/gk/gatekeeper"}
-	var out bytes.Buffer
-	if err := runHooksInstall(args, &out); err != nil || !strings.Contains(out.String(), "registered (mode warn)") {
-		t.Fatalf("%v %q", err, out.String())
+	if got, err := os.ReadFile(settings); err != nil || !bytes.Equal(got, original) {
+		t.Errorf("the settings file changed: %q %v", got, err)
 	}
-	first, _ := os.ReadFile(settings)
-	out.Reset()
-	if err := runHooksInstall(args, &out); err != nil || !strings.Contains(out.String(), "no change") {
-		t.Fatalf("%v %q", err, out.String())
-	}
-	second, _ := os.ReadFile(settings)
-	if !bytes.Equal(first, second) {
-		t.Fatal("the second run changed the file")
-	}
-	out.Reset()
-	if err := runHooksInstall([]string{"--runtime", "claude-code", "--settings", settings, "--remove"}, &out); err != nil || !strings.Contains(out.String(), "unregistered") {
-		t.Fatalf("%v %q", err, out.String())
-	}
-	raw, _ := os.ReadFile(settings)
-	if strings.Contains(string(raw), "gatekeeper") || !strings.Contains(string(raw), "/opt/other/guard.py") {
-		t.Fatalf("after remove: %s", raw)
-	}
-}
-
-func TestHooksInstallNeedsAnExplicitSocketAndKnownRuntime(t *testing.T) {
-	settings := filepath.Join(t.TempDir(), "settings.json")
-	var out bytes.Buffer
-	if err := runHooksInstall([]string{"--runtime", "claude-code", "--settings", settings, "--state-dir", "/var/cache/gk", "--binary", "/opt/gk/gatekeeper"}, &out); err == nil || !strings.Contains(err.Error(), "no socket") {
-		t.Fatalf("got %v", err)
-	}
-	if err := runHooksInstall([]string{"--runtime", "codex", "--settings", settings, "--socket", "/x"}, &out); err == nil || !strings.Contains(err.Error(), "claude-code") {
-		t.Fatalf("got %v", err)
-	}
-	if _, err := os.Stat(settings); !os.IsNotExist(err) {
-		t.Fatal("a refused install created the settings file")
+	if _, err := os.Stat(absentSettings); !os.IsNotExist(err) {
+		t.Errorf("hooks-install created a settings file: %v", err)
 	}
 }
 

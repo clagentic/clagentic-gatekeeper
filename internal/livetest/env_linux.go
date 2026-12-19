@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -51,10 +50,6 @@ type Env struct {
 	done  chan struct{}
 	logs  bytes.Buffer
 
-	// rt and rtErr cache the one-time runtime preparation shared by its shapes.
-	rt    *runtimeSetup
-	rtErr error
-
 	// appKey is one App private key generated on first use and shared by every
 	// mint fixture: generating an RSA key per shape would dominate the run.
 	appKeyOnce sync.Once
@@ -63,21 +58,6 @@ type Env struct {
 }
 
 const minute = time.Minute
-
-// callerEnv is this process's environment for a runtime that needs the caller's
-// own state (credentials, say), minus the variables that would make the run
-// something else: a delivery directory of an enclosing session, and the marker a
-// runtime sets in its own children.
-func callerEnv() []string {
-	var out []string
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "CLAGENTIC_IDENTITY_DIR=") || strings.HasPrefix(kv, "CLAUDECODE=") {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
-}
 
 // procResult is what a finished child process produced.
 type procResult struct {
@@ -89,9 +69,7 @@ type runOpts struct {
 	Stdin string
 	// Env is appended to the minimal environment a child gets.
 	Env []string
-	// Full gives the child this process's whole environment instead.
-	Full bool
-	Dir  string
+	Dir string
 }
 
 // NewEnv builds the binary (unless one is given), lays out the deployment and
@@ -259,11 +237,7 @@ func (e *Env) run(ctx context.Context, o runOpts, name string, args ...string) (
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = o.Dir
-	if o.Full {
-		cmd.Env = append(callerEnv(), o.Env...)
-	} else {
-		cmd.Env = append(e.baseEnv(), o.Env...)
-	}
+	cmd.Env = append(e.baseEnv(), o.Env...)
 	if o.Stdin != "" {
 		cmd.Stdin = bytes.NewReader([]byte(o.Stdin))
 	}

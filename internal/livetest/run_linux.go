@@ -17,9 +17,6 @@ const (
 	ExitInterrupted = 130
 )
 
-// runtimePrefix names the shapes that need an agent runtime.
-const runtimePrefix = "runtime-"
-
 // Run builds the tree, starts an isolated issuer and runs every shape against
 // it, writing one JSON line per shape to out. Everything it created is removed
 // before it returns, whether the shapes passed, failed or ctx was cancelled.
@@ -47,7 +44,7 @@ func Run(ctx context.Context, opts Options, out io.Writer) int {
 			rep.Add(Result{Shape: s.name, Status: Fail, Reason: "interrupted before it ran"})
 			continue
 		}
-		rep.Add(execute(ctx, s, opts))
+		rep.Add(execute(ctx, s))
 	}
 	if err := env.Close(); err != nil {
 		rep.Add(Result{Shape: "teardown", Status: Fail, Reason: err.Error()})
@@ -63,12 +60,8 @@ func (e *Env) allShapes() []shape {
 	var all []shape
 	all = append(all, e.issuerShapes()...)
 	all = append(all, e.selfCheckShapes()...)
-	all = append(all, e.hookShapes()...)
 	all = append(all, e.mintShapes()...)
 	all = append(all, e.callerShapes()...)
-	all = append(all, e.runtimeShapes()...)
-	all = append(all, e.runtimeMintShapes()...)
-	all = append(all, e.sandboxShapes()...)
 	return all
 }
 
@@ -114,21 +107,15 @@ func finish(ctx context.Context, rep *Reporter) int {
 }
 
 // execute runs one shape and classifies its outcome.
-func execute(ctx context.Context, s shape, opts Options) Result {
+func execute(ctx context.Context, s shape) Result {
 	err := s.run(ctx)
 	var skip skipError
-	var note passNote
 	switch {
 	case err == nil:
 		return Result{Shape: s.name, Status: Pass}
-	case errors.As(err, &note):
-		return Result{Shape: s.name, Status: Pass, Reason: note.note}
 	case ctx.Err() != nil:
 		return Result{Shape: s.name, Status: Fail, Reason: "interrupted"}
 	case errors.As(err, &skip):
-		if opts.RequireRuntime && strings.HasPrefix(s.name, runtimePrefix) {
-			return Result{Shape: s.name, Status: Fail, Reason: "runtime evidence is required but the shape cannot run: " + skip.reason}
-		}
 		return Result{Shape: s.name, Status: Skip, Reason: skip.reason}
 	}
 	return Result{Shape: s.name, Status: Fail, Reason: fmt.Sprintf("%v", err)}

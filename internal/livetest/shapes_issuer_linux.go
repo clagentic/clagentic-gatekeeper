@@ -48,6 +48,13 @@ func (e *Env) wrappedIn(ctx context.Context, stdin string, args ...string) (proc
 	return e.gkIn2(ctx, stdin, sh, append([]string{"-c", wrapperScript, e.Bin}, args...)...)
 }
 
+// gkIn2 runs an arbitrary program with a payload on its standard input.
+func (e *Env) gkIn2(ctx context.Context, stdin, name string, args ...string) (procResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, minute)
+	defer cancel()
+	return e.run(ctx, runOpts{Stdin: stdin}, name, args...)
+}
+
 // gk2 runs an arbitrary program with the minimal environment and a bounded life.
 func (e *Env) gk2(ctx context.Context, name string, args ...string) (procResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
