@@ -270,14 +270,14 @@ on it. A later release will remove it.
 Commands whose `--config` is optional or required with no default keep that
 behaviour: `config set`, `config get`, `mint-record summary`, `self-check`,
 `serve-restart`, `serve-install`, `issue-session`, `issue-child` and the `hook`
-commands do not use this chain.
+commands do not use this chain. `serve-restart`'s spawn-root report applies
+the chain to a running `serve` that was started with no `--config`, using that
+process's own environment and working directory.
 
 ### Migration
 
-A script that reads the bare `GATEKEEPER_CONFIG` variable is not read by
-Gatekeeper; set `CLAGENTIC_GATEKEEPER_CONFIG` instead. The known consumer is
-crew-manifest `scripts/_bao_client.py` (line 826, `GATEKEEPER_CONFIG`), which
-should switch to `CLAGENTIC_GATEKEEPER_CONFIG`. A caller that relies on
+Gatekeeper does not read a bare `GATEKEEPER_CONFIG` variable. A caller that
+reads it should switch to `CLAGENTIC_GATEKEEPER_CONFIG`. A caller that relies on
 `./config.yaml` keeps working and prints the deprecation line; move the file to
 the user or system path, or pass `--config`, to silence it.
 

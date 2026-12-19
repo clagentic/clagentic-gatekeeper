@@ -25,9 +25,6 @@ const (
 	defaultServeUnit        = "clagentic-gatekeeper.service"
 	defaultServeRestartWait = 30 * time.Second
 	serveRestartPoll        = 100 * time.Millisecond
-	// serveDefaultConfigPath is what serve reads when its command line names no
-	// --config.
-	serveDefaultConfigPath = "config.yaml"
 )
 
 // restartHost is the boundary serve-restart crosses: the service manager, the
@@ -200,15 +197,22 @@ func reportRunningSpawnRoot(stdout io.Writer, host restartHost, pid int) {
 		}
 	}
 	cfgPath, socket := serveArgPaths(strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00"))
-	if !filepath.IsAbs(cfgPath) {
-		// serve resolved a relative config against its own working directory, not
-		// this process's.
+	getenv := func(k string) string { return env[k] }
+	if cfgPath == "" || !filepath.IsAbs(cfgPath) {
+		// serve resolved a relative config, or the default chain, against its own
+		// working directory and environment, not this process's.
 		cwd, err := host.ProcCwd(pid)
 		if err != nil {
-			unread("cwd of pid %d, needed for the relative config %s: %v", pid, cfgPath, err)
+			unread("cwd of pid %d, needed for the config it read: %v", pid, err)
 			return
 		}
-		cfgPath = filepath.Join(cwd, cfgPath)
+		if cfgPath, err = resolveConfigIn(cfgPath, getenv, cwd, userConfigPathFrom(getenv), io.Discard); err != nil {
+			unread("config of pid %d: %v", pid, err)
+			return
+		}
+		if !filepath.IsAbs(cfgPath) {
+			cfgPath = filepath.Join(cwd, cfgPath)
+		}
 	}
 	cfg, err := loadConfig(cfgPath, io.Discard)
 	if err != nil {
@@ -220,7 +224,6 @@ func reportRunningSpawnRoot(stdout io.Writer, host restartHost, pid int) {
 		unread("socket of pid %d: %v", pid, err)
 		return
 	}
-	getenv := func(k string) string { return env[k] }
 	root, source := identity.ResolveSpawnRoot(cfg.Identity.SpawnRoot, sock, getenv)
 	volatile, why := identity.SpawnRootVolatile(root, getenv)
 	state := "persistent"
@@ -235,11 +238,11 @@ func reportRunningSpawnRoot(stdout io.Writer, host restartHost, pid int) {
 
 // serveArgPaths returns the config and socket paths a serve command line names:
 // the last --config/-config and --socket/-socket value, in either "--flag value"
-// or "--flag=value" form. The config is serveDefaultConfigPath and the socket ""
-// when the line names none. serve-restart reads a running process's argv with it
-// and serve-install reads a unit's ExecStart.
+// or "--flag=value" form. Each is "" when the line names none: a serve with no
+// --config resolves one through resolveConfigIn, which a caller that can read
+// that serve's environment and working directory does. serve-restart reads a
+// running process's argv with it and serve-install reads a unit's ExecStart.
 func serveArgPaths(args []string) (cfgPath, socket string) {
-	cfgPath = serveDefaultConfigPath
 	for i := 0; i < len(args); i++ {
 		for _, f := range []struct {
 			names []string

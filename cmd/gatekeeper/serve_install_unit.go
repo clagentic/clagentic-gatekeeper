@@ -61,6 +61,11 @@ func valuesFromUnit(text string) unitValues {
 	if fields := splitUnitArgs(unitSetting(text, "ExecStart")); len(fields) > 0 {
 		v.binary = strings.TrimLeft(fields[0], "-+!:")
 		v.config, _ = serveArgPaths(fields[1:])
+		if v.config == "" {
+			// The unit's environment is not read here, so a unit naming no --config
+			// is taken to read the relative file, as before the default chain.
+			v.config = legacyConfigPath
+		}
 	}
 	return v
 }

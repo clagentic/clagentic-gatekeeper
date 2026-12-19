@@ -57,16 +57,43 @@ func isFile(path string) bool {
 // keeps reading the same file; the deprecation line names the standard file
 // that would have won, which shows which callers still rely on the relative one.
 func resolveConfigPath(flagValue string, warn io.Writer) (string, error) {
+	return resolveConfigIn(flagValue, os.Getenv, "", userConfigPath(), warn)
+}
+
+// userConfigPathFrom is userConfigPath for another process's environment, with
+// the Linux rule: $XDG_CONFIG_HOME when it is absolute, else $HOME/.config.
+func userConfigPathFrom(getenv func(string) string) string {
+	dir := getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(dir) {
+		home := getenv("HOME")
+		if home == "" {
+			return ""
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, filepath.FromSlash(configRelPath))
+}
+
+// resolveConfigIn is resolveConfigPath for a process other than this one: getenv
+// is its environment, dir its working directory ("" means this process's, where
+// a relative path stays relative) and user its user config file.
+func resolveConfigIn(flagValue string, getenv func(string) string, dir, user string, warn io.Writer) (string, error) {
 	if flagValue != "" {
 		return flagValue, nil
 	}
-	user, system := userConfigPath(), systemConfigPath
+	system := systemConfigPath
+	at := func(p string) string {
+		if dir != "" && !filepath.IsAbs(p) {
+			return filepath.Join(dir, p)
+		}
+		return p
+	}
 
-	if env := os.Getenv(configEnvVar); env != "" {
-		if !isFile(env) {
+	if env := getenv(configEnvVar); env != "" {
+		if !isFile(at(env)) {
 			return "", fmt.Errorf("%s is set to %s, which is not a readable file", configEnvVar, env)
 		}
-		return env, nil
+		return at(env), nil
 	}
 
 	var standard []string
@@ -76,7 +103,7 @@ func resolveConfigPath(flagValue string, warn io.Writer) (string, error) {
 		}
 	}
 
-	if isFile(legacyConfigPath) {
+	if isFile(at(legacyConfigPath)) {
 		line := "gatekeeper: deprecated: using ./config.yaml from the working directory; set --config or " +
 			configEnvVar + ", or move it to " + strings.Join(standard, " or ")
 		for _, p := range standard {
@@ -86,7 +113,7 @@ func resolveConfigPath(flagValue string, warn io.Writer) (string, error) {
 			}
 		}
 		fmt.Fprintln(warn, line)
-		return legacyConfigPath, nil
+		return at(legacyConfigPath), nil
 	}
 
 	for _, p := range standard {
