@@ -78,7 +78,7 @@ func TestMintRecordOK(t *testing.T) {
 		t.Fatalf("Mint: %v", err)
 	}
 	got := readRecord(t, path)
-	want := `{"time":"2026-11-11T12:00:00Z","role":"tester",` + recordCaller +
+	want := `{"time":"2026-11-11T12:00:00Z","command":"mint","role":"tester",` + recordCaller +
 		`,"app_slug":"clagentic-builder","installation_id":"67890","requested_repositories":["widgets"],` +
 		`"requested_permissions":{"contents":"write","pull_requests":"read"},"outcome":"ok","status":201,` +
 		`"request_id":"A1B2:3C4D:5E6F","permissions":{"contents":"write","metadata":"read"},` +

@@ -1173,7 +1173,7 @@ fixed set of keys in the config file, so a scripted or reviewed step can set
 identity configuration without a hand edit.
 
 ```
-gatekeeper config set --config <path> [--check] KEY=VALUE...
+gatekeeper config set --config <path> [--check] [--if-unset] KEY=VALUE...
 gatekeeper config get --config <path> [--json] [KEY...]
 ```
 
@@ -1189,6 +1189,7 @@ gatekeeper config get --config <path> [--json] [KEY...]
 | `attestation.configured.session_id_source` | a variable name; `env` type only |
 | `roles.<role>.entitled_identities` | the whole list, as a YAML flow sequence: `[a, b]` |
 | `roles.<role>.min_grade` | `workload` or `harness` |
+| `mint_record_path` | an absolute file path; turns [the mint record](#the-mint-record) on. A relative path is refused naming the key |
 
 Any other key is refused, and the refusal names the supported keys. A role
 that is not in the file is refused: the command does not create roles. An
@@ -1228,13 +1229,17 @@ check: attestation.configured.source: (unset) -> IDENTITY_VAR
 check: roles.builder.entitled_identities: [agent:name] -> [agent:name, name]
 ```
 
+`--if-unset` keeps a value a key already has and sets only the keys the file
+leaves unset, so a step that runs on every install can turn a setting on without
+replacing an operator's choice. A kept key prints `unchanged`.
+
 Comments in the file are kept. The file is re-encoded, so indentation is
 normalised to two spaces and a changed list is written in flow style.
 
 `config get` prints one `KEY: VALUE` line per key, or just the value when one
 key is named. With no key it prints every readable key: the four
-`attestation.configured` keys, then both role keys for each role in the file.
-`--json` prints one object, with `null` for an unset key. These are the only
+`attestation.configured` keys, then both role keys for each role in the file,
+then `mint_record_path` when the file sets it. `--json` prints one object, with `null` for an unset key. These are the only
 values it prints.
 
 Exit status: 0 on success, 1 when a value, a key or the file is refused, 2 for
@@ -1273,12 +1278,51 @@ A record that cannot be written never changes the mint: the token, the error and
 the exit code are the mint's own, and stderr carries a line
 `mint record not written: ...` naming the file.
 
+`gatekeeper mint-a2a` appends to the same file when the key is set, one line per
+decision, permitted or refused, with `command` `mint-a2a`, the `caller`
+(`subject`, `source`, and `grade` when present), the requested `audience`, the
+`outcome` and, on a refusal, a `failure_category`. A refusal before the decision
+(a config error, a missing `--audience`) writes nothing. The same rules apply:
+off when the key is unset, no token material, and a failed write never changes
+the result.
+
+### Summarising the record
+
+```
+gatekeeper mint-record summary (--config <path> | --file <path>) [--since <duration or RFC 3339>] [--json]
+```
+
+The summary reads the file and nothing else: it never writes, rotates or
+truncates it, and contacts no broker or GitHub. `--config` reads
+`mint_record_path` from that config; `--file` names the record directly. Exactly
+one of the two is required. `--since` is the start of the window, a Go duration
+back from now (`24h`) or an RFC 3339 time; without it the whole file is read.
+
+It prints the file, the window, the total records in it, the count of lines it
+could not read (not JSON, or no RFC 3339 `time`; they are counted, skipped and
+never fatal; blank lines are skipped and not counted), and then the counts grouped by `command` (`mint` first, then
+`mint-a2a`), within each command by `caller.source` and by subject within each
+source, and by `outcome`. A record with no caller is counted in the
+`(no identity)` source. `--json` prints the same numbers as one object.
+
+| Exit | Meaning |
+|------|---------|
+| 0 | summarised, including a file with no record in the window |
+| 1 | refused: the config does not load, or the file cannot be read |
+| 2 | usage error: neither or both of `--config` and `--file`, a bad `--since` |
+| 3 | no record to read: `mint_record_path` is unset in the config, or the file does not exist; nothing is printed to stdout |
+
+Exit 3 is its own status so that "the record is off" is never taken for "no
+mints happened".
+
 ### Fields
 
 | Field | Meaning |
 |-------|---------|
 | `time` | RFC 3339, UTC |
-| `role` | the role requested |
+| `command` | the command that wrote the line: `mint` or `mint-a2a`; a line written before this field existed has none and reads as `mint` |
+| `role` | the role requested; for `mint-a2a`, the A2A caller role the policy resolved, absent when none was |
+| `audience` | `mint-a2a` only: the peer audience requested |
 | `caller` | the attested identity: `subject`, `source`, and `grade` when it came from an assertion or the configured provider, plus `agent_id` and `session_id` when a configured env identity carries them (each omitted when absent); absent when no identity resolved |
 | `app_slug` | the App slug read from the broker |
 | `installation_id` | the installation id read from the broker |
@@ -1314,8 +1358,8 @@ A record has no field for the token, the App private key, the signed JWT or any
 broker secret, so none can appear. The fingerprint is a prefix of a hash, not
 the token and not recoverable from it; it lets you tell whether two records
 describe the same token. Treat the file as operational data anyway: it names
-callers, roles and installations. It covers `gatekeeper mint` only; `mint-a2a`
-keeps its own audit line.
+callers, roles and installations. It covers `gatekeeper mint` and `gatekeeper
+mint-a2a`; `mint-a2a` also keeps its own audit line on stderr.
 
 ## Summary
 

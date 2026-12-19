@@ -34,6 +34,7 @@ import (
 	"github.com/clagentic/clagentic-gatekeeper/internal/a2atoken"
 	"github.com/clagentic/clagentic-gatekeeper/internal/attestation"
 	"github.com/clagentic/clagentic-gatekeeper/internal/broker"
+	"github.com/clagentic/clagentic-gatekeeper/internal/mintrecord"
 )
 
 // AuditEvent is one record of an A2A mint decision — permitted or refused —
@@ -120,6 +121,14 @@ type Service struct {
 	// a nil value discards events.
 	Audit AuditFunc
 
+	// Record, when set, receives one mintrecord.Record per decision, permitted
+	// or refused. It carries no token material: the record type has no field
+	// for one. A failure to write it is the caller's to report; it never
+	// changes the result of Mint.
+	Record func(mintrecord.Record)
+	// Now stamps a record; time.Now when nil.
+	Now func() time.Time
+
 	// IssueFunc overrides the a2atoken.Issue call. When nil, a2atoken.Issue
 	// is used. Set in tests to intercept the outbound OpenBao calls.
 	IssueFunc func(context.Context, a2atoken.IssueRequest) (a2atoken.Token, error)
@@ -131,6 +140,46 @@ func (s *Service) audit(ev AuditEvent) {
 	if s.Audit != nil {
 		s.Audit(ev)
 	}
+}
+
+// decide reports one decision to the audit hook and appends its record. id is
+// the resolved caller, nil when attestation did not resolve; category is the
+// failure category of a refusal and is ignored for a permit.
+func (s *Service) decide(ev AuditEvent, id *attestation.Identity, category string) {
+	s.audit(ev)
+	if s.Record == nil {
+		return
+	}
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
+	}
+	rec := mintrecord.Record{
+		Time:     now().UTC().Format(time.RFC3339),
+		Command:  mintrecord.CommandMintA2A,
+		Role:     ev.Role,
+		Audience: ev.Audience,
+		Outcome:  mintrecord.OutcomeOK,
+	}
+	if id != nil {
+		rec.Caller = &mintrecord.Caller{Subject: id.Subject, Source: id.Source, Grade: id.Grade}
+	}
+	if !ev.Permitted {
+		rec.Outcome = mintrecord.OutcomeError
+		rec.FailureCategory = category
+	}
+	s.Record(rec)
+}
+
+// issueCategory is the failure category of a refused issuance: a transport
+// error of the OpenBao call is a transport failure, anything else came from the
+// broker leg.
+func issueCategory(err error) string {
+	var te *a2atoken.TransportError
+	if errors.As(err, &te) {
+		return mintrecord.CategoryTransport
+	}
+	return mintrecord.CategoryBroker
 }
 
 // auditReason derives the Reason field for a failed-issuance AuditEvent from
@@ -182,65 +231,51 @@ func auditReason(err error) string {
 func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, error) {
 	if s.DomainResolver == nil {
 		err := fmt.Errorf("a2amint: no attestation domain resolver configured; cannot resolve caller identity")
-		s.audit(AuditEvent{Audience: audience, Permitted: false, Reason: err.Error()})
+		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: err.Error()}, nil, mintrecord.CategoryConfig)
 		return a2atoken.Token{}, err
 	}
 
 	identity, err := s.DomainResolver.Resolve(ctx, attestation.DomainA2A)
 	if err != nil {
-		s.audit(AuditEvent{Audience: audience, Permitted: false, Reason: fmt.Sprintf("resolve attested identity: %v", err)})
+		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: fmt.Sprintf("resolve attested identity: %v", err)}, nil, mintrecord.CategoryEntitlement)
 		return a2atoken.Token{}, fmt.Errorf("a2amint: resolve attested identity: %w", err)
+	}
+
+	// refuse reports a refusal by the resolved caller, for the role resolved so
+	// far (empty before the policy check passes).
+	refuse := func(role, reason, category string) {
+		s.decide(AuditEvent{
+			Identity:        identity.Subject,
+			Role:            role,
+			Audience:        audience,
+			ParentSessionID: identity.ParentSessionID,
+			Permitted:       false,
+			Reason:          reason,
+		}, &identity, category)
 	}
 
 	role, err := s.Policy.Check(identity.Subject, audience)
 	if err != nil {
-		s.audit(AuditEvent{
-			Identity:        identity.Subject,
-			Audience:        audience,
-			ParentSessionID: identity.ParentSessionID,
-			Permitted:       false,
-			Reason:          err.Error(),
-		})
+		refuse("", err.Error(), mintrecord.CategoryEntitlement)
 		return a2atoken.Token{}, fmt.Errorf("a2amint: %w", err)
 	}
 
 	authRole, ok := s.AuthRoleForRole[role]
 	if !ok || authRole == "" {
 		err := fmt.Errorf("a2amint: no jwt auth role configured for A2A caller role %q", role)
-		s.audit(AuditEvent{
-			Identity:        identity.Subject,
-			Role:            role,
-			Audience:        audience,
-			ParentSessionID: identity.ParentSessionID,
-			Permitted:       false,
-			Reason:          err.Error(),
-		})
+		refuse(role, err.Error(), mintrecord.CategoryConfig)
 		return a2atoken.Token{}, err
 	}
 	oidcRole, ok := s.OIDCRoleForRole[role]
 	if !ok || oidcRole == "" {
 		err := fmt.Errorf("a2amint: no identity/oidc role configured for A2A caller role %q", role)
-		s.audit(AuditEvent{
-			Identity:        identity.Subject,
-			Role:            role,
-			Audience:        audience,
-			ParentSessionID: identity.ParentSessionID,
-			Permitted:       false,
-			Reason:          err.Error(),
-		})
+		refuse(role, err.Error(), mintrecord.CategoryConfig)
 		return a2atoken.Token{}, err
 	}
 
 	if s.Broker == nil {
 		err := fmt.Errorf("a2amint: no broker configured; cannot read assertion signing key")
-		s.audit(AuditEvent{
-			Identity:        identity.Subject,
-			Role:            role,
-			Audience:        audience,
-			ParentSessionID: identity.ParentSessionID,
-			Permitted:       false,
-			Reason:          err.Error(),
-		})
+		refuse(role, err.Error(), mintrecord.CategoryConfig)
 		return a2atoken.Token{}, err
 	}
 
@@ -249,14 +284,7 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 		// Do not wrap with the value — only the path context, never key
 		// material.
 		wrapped := fmt.Errorf("a2amint: read assertion private key: %w", err)
-		s.audit(AuditEvent{
-			Identity:        identity.Subject,
-			Role:            role,
-			Audience:        audience,
-			ParentSessionID: identity.ParentSessionID,
-			Permitted:       false,
-			Reason:          wrapped.Error(),
-		})
+		refuse(role, wrapped.Error(), mintrecord.CategoryBroker)
 		return a2atoken.Token{}, wrapped
 	}
 
@@ -276,24 +304,17 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 		OIDCRole:               oidcRole,
 	})
 	if err != nil {
-		s.audit(AuditEvent{
-			Identity:        identity.Subject,
-			Role:            role,
-			Audience:        audience,
-			ParentSessionID: identity.ParentSessionID,
-			Permitted:       false,
-			Reason:          auditReason(err),
-		})
+		refuse(role, auditReason(err), issueCategory(err))
 		return a2atoken.Token{}, fmt.Errorf("a2amint: %w", err)
 	}
 
-	s.audit(AuditEvent{
+	s.decide(AuditEvent{
 		Identity:        identity.Subject,
 		Role:            role,
 		Audience:        audience,
 		ParentSessionID: identity.ParentSessionID,
 		Permitted:       true,
 		Reason:          fmt.Sprintf("issued for role %q", role),
-	})
+	}, &identity, "")
 	return token, nil
 }

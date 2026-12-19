@@ -73,7 +73,8 @@ func (s *Service) buildRecord(roleName string, repos []string, tr *trace, token 
 	}
 	rec := mintrecord.Record{
 		Time:                 now().UTC().Format(time.RFC3339),
-		Role:                 roleName,
+		Command:              mintrecord.CommandMint,
+		Role:                roleName,
 		AppSlug:              tr.appSlug,
 		InstallationID:       tr.installationID,
 		RequestedRepos:       repos,

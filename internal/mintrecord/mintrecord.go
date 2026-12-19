@@ -22,6 +22,13 @@ const (
 	OutcomeError = "error"
 )
 
+// Commands that write a record. A line written before the field existed has no
+// command and reads as CommandMint.
+const (
+	CommandMint    = "mint"
+	CommandMintA2A = "mint-a2a"
+)
+
 // Failure categories, stable strings.
 const (
 	// CategoryRepoNotInInstallation: GitHub refused a requested repository as
@@ -60,8 +67,12 @@ type Caller struct {
 
 // Record is one mint, written as one JSON object per line.
 type Record struct {
-	Time                 string            `json:"time"` // RFC 3339, UTC
-	Role                 string            `json:"role"`
+	Time string `json:"time"` // RFC 3339, UTC
+	// Command is the command that wrote the line; empty on a line written
+	// before the field existed.
+	Command              string            `json:"command,omitempty"`
+	Role                 string            `json:"role,omitempty"`
+	Audience             string            `json:"audience,omitempty"` // mint-a2a: the requested peer audience
 	Caller               *Caller           `json:"caller,omitempty"`
 	AppSlug              string            `json:"app_slug,omitempty"`
 	InstallationID       string            `json:"installation_id,omitempty"`

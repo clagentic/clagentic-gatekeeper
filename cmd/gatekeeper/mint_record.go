@@ -32,7 +32,8 @@ func recordRefusal(write func(mintrecord.Record), role string, repos []string) {
 	}
 	write(mintrecord.Record{
 		Time:            time.Now().UTC().Format(time.RFC3339),
-		Role:            role,
+		Command:         mintrecord.CommandMint,
+		Role:           role,
 		RequestedRepos:  repos,
 		Outcome:         mintrecord.OutcomeError,
 		FailureCategory: mintrecord.CategoryConfig,

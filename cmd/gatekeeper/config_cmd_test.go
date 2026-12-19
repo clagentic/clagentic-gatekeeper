@@ -46,6 +46,10 @@ const configFixtureEnvOnly = configFixtureBase + `attestation:
     agent_id_source: AGENT_VAR
 `
 
+// configFixtureRecordPath is an absolute path the tests only name; nothing is
+// written there.
+const configFixtureRecordPath = "/var/example/mints.jsonl"
+
 // dirState is every entry of dir with its bytes and modification time.
 func dirState(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -125,6 +129,25 @@ func TestConfigSet(t *testing.T) {
 			args: []string{"set", "--config", "{cfg}", `roles.r.entitled_identities=[a, ""]`}},
 		{name: "AC5 min_grade=bogus", fixture: configFixtureBase, code: 1, errSub: "roles.r.min_grade",
 			args: []string{"set", "--config", "{cfg}", "roles.r.min_grade=bogus"}},
+		{name: "mint_record_path is set with a backup", fixture: configFixtureBase, changed: true,
+			args: []string{"set", "--config", "{cfg}", "mint_record_path=" + configFixtureRecordPath},
+			out:  "mint_record_path: (unset) -> " + configFixtureRecordPath + "\n",
+			after: func(t *testing.T, c *config.Config, _ string) {
+				if c.MintRecordPath != configFixtureRecordPath {
+					t.Errorf("mint_record_path = %q", c.MintRecordPath)
+				}
+			}},
+		{name: "mint_record_path set again is a no-op", fixture: configFixtureBase + "mint_record_path: " + configFixtureRecordPath + "\n",
+			args: []string{"set", "--config", "{cfg}", "mint_record_path=" + configFixtureRecordPath},
+			out:  "mint_record_path: unchanged (" + configFixtureRecordPath + ")\n"},
+		{name: "mint_record_path --if-unset keeps a value already set", fixture: configFixtureBase + "mint_record_path: /var/example/other.jsonl\n",
+			args: []string{"set", "--config", "{cfg}", "--if-unset", "mint_record_path=" + configFixtureRecordPath},
+			out:  "mint_record_path: unchanged (/var/example/other.jsonl)\n"},
+		{name: "mint_record_path --if-unset sets an unset key", fixture: configFixtureBase, changed: true,
+			args: []string{"set", "--config", "{cfg}", "--if-unset", "mint_record_path=" + configFixtureRecordPath},
+			out:  "mint_record_path: (unset) -> " + configFixtureRecordPath + "\n"},
+		{name: "mint_record_path relative is refused naming the key", fixture: configFixtureBase, code: 1, errSub: "mint_record_path",
+			args: []string{"set", "--config", "{cfg}", "mint_record_path=rel/mints.jsonl"}},
 		{name: "AC5 type=nope", fixture: configFixtureBase, code: 1, errSub: "attestation.configured.type",
 			args: []string{"set", "--config", "{cfg}", "attestation.configured.type=nope"}},
 		{name: "AC5 an unlisted key", fixture: configFixtureBase, code: 1, errSub: "supported keys",
@@ -280,12 +303,18 @@ func TestConfigSet(t *testing.T) {
 func TestConfigGet(t *testing.T) {
 	rows := []struct {
 		name    string
+		fixture string // the config file; configFixtureConfigured when empty
 		args    []string
 		code    int
 		out     string
 		jsonOut map[string]any
 		errSub  string
 	}{
+		{name: "mint_record_path unset prints unset", args: []string{"get", "--config", "{cfg}", "mint_record_path"}, out: "(unset)\n"},
+		{name: "mint_record_path reads back once set", fixture: configFixtureConfigured + "mint_record_path: " + configFixtureRecordPath + "\n",
+			args: []string{"get", "--config", "{cfg}", "mint_record_path"}, out: configFixtureRecordPath + "\n"},
+		{name: "mint_record_path as json", fixture: configFixtureConfigured + "mint_record_path: " + configFixtureRecordPath + "\n",
+			args: []string{"get", "--config", "{cfg}", "--json", "mint_record_path"}, jsonOut: map[string]any{"mint_record_path": configFixtureRecordPath}},
 		{name: "AC8 json lists every readable key", args: []string{"get", "--config", "{cfg}", "--json"},
 			jsonOut: map[string]any{
 				"attestation.configured.type": "env", "attestation.configured.source": "SRC_VAR",
@@ -312,7 +341,11 @@ func TestConfigGet(t *testing.T) {
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(p, []byte(configFixtureConfigured), 0o600); err != nil {
+			fixture := tc.fixture
+			if fixture == "" {
+				fixture = configFixtureConfigured
+			}
+			if err := os.WriteFile(p, []byte(fixture), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			args := make([]string, len(tc.args))
