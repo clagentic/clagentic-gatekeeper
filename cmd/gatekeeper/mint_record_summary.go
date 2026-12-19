@@ -30,6 +30,7 @@ const noIdentity = "(no identity)"
 func mintRecordUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  gatekeeper mint-record summary (--config <path> | --file <path>) [--since <duration or RFC 3339>] [--json]")
+	fmt.Fprintln(w, "lines that are not records are counted as unparsed; blank lines are skipped")
 	fmt.Fprintln(w, "exit: 0 summarised, 1 refused, 2 usage, 3 no record to read (mint_record_path unset or the file missing)")
 }
 
@@ -107,7 +108,10 @@ func runMintRecord(args []string, now func() time.Time, stdout, stderr io.Writer
 		}
 		return 0
 	}
-	sum.print(stdout)
+	if _, err := io.WriteString(stdout, sum.text()); err != nil {
+		fmt.Fprintf(stderr, "mint-record: write summary: %v\n", err)
+		return exitRefused
+	}
 	return 0
 }
 
@@ -161,7 +165,7 @@ type recordSummary struct {
 
 // summarize counts the records of r whose time is in [start, end]; a zero start
 // is the whole file. A line that is not a record with an RFC 3339 time is
-// counted as unparsed and skipped.
+// counted as unparsed and skipped; a blank line is skipped and not counted.
 func summarize(r io.Reader, start, end time.Time) (recordSummary, error) {
 	sum := recordSummary{Until: end.Format(time.RFC3339), Commands: []commandCount{}, Outcomes: []nameCount{}}
 	if !start.IsZero() {
@@ -261,25 +265,28 @@ func sortedCounts(m map[string]int) []nameCount {
 	return out
 }
 
-func (s recordSummary) print(w io.Writer) {
+// text is the human form of the summary.
+func (s recordSummary) text() string {
+	var b strings.Builder
 	since := s.Since
 	if since == "" {
 		since = "(start of file)"
 	}
-	fmt.Fprintf(w, "file: %s\nwindow: %s .. %s\ntotal: %d\nunparsed: %d\n", s.File, since, s.Until, s.Total, s.Unparsed)
+	fmt.Fprintf(&b, "file: %s\nwindow: %s .. %s\ntotal: %d\nunparsed: %d\n", s.File, since, s.Until, s.Total, s.Unparsed)
 	for _, c := range s.Commands {
-		fmt.Fprintf(w, "command %s: %d\n", c.Command, c.Count)
+		fmt.Fprintf(&b, "command %s: %d\n", c.Command, c.Count)
 		for _, src := range c.Sources {
-			fmt.Fprintf(w, "  source %s: %d\n", src.Source, src.Count)
+			fmt.Fprintf(&b, "  source %s: %d\n", src.Source, src.Count)
 			for _, sub := range src.Subjects {
-				fmt.Fprintf(w, "    subject %s: %d\n", sub.Name, sub.Count)
+				fmt.Fprintf(&b, "    subject %s: %d\n", sub.Name, sub.Count)
 			}
 		}
 		for _, o := range c.Outcomes {
-			fmt.Fprintf(w, "  outcome %s: %d\n", o.Name, o.Count)
+			fmt.Fprintf(&b, "  outcome %s: %d\n", o.Name, o.Count)
 		}
 	}
 	for _, o := range s.Outcomes {
-		fmt.Fprintf(w, "outcome %s: %d\n", o.Name, o.Count)
+		fmt.Fprintf(&b, "outcome %s: %d\n", o.Name, o.Count)
 	}
+	return b.String()
 }

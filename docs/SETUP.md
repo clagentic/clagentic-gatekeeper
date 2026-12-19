@@ -1300,7 +1300,7 @@ back from now (`24h`) or an RFC 3339 time; without it the whole file is read.
 
 It prints the file, the window, the total records in it, the count of lines it
 could not read (not JSON, or no RFC 3339 `time`; they are counted, skipped and
-never fatal), and then the counts grouped by `command` (`mint` first, then
+never fatal; blank lines are skipped and not counted), and then the counts grouped by `command` (`mint` first, then
 `mint-a2a`), within each command by `caller.source` and by subject within each
 source, and by `outcome`. A record with no caller is counted in the
 `(no identity)` source. `--json` prints the same numbers as one object.

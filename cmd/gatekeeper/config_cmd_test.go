@@ -50,25 +50,6 @@ const configFixtureEnvOnly = configFixtureBase + `attestation:
 // written there.
 const configFixtureRecordPath = "/var/example/mints.jsonl"
 
-// mint_record_path reads back as set once written, and as unset before.
-func TestConfigGetMintRecordPath(t *testing.T) {
-	for _, tc := range []struct{ name, fixture, out string }{
-		{"unset", configFixtureBase, "(unset)\n"},
-		{"set", configFixtureBase + "mint_record_path: " + configFixtureRecordPath + "\n", configFixtureRecordPath + "\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(p, []byte(tc.fixture), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var stdout, stderr bytes.Buffer
-			if code := runConfig([]string{"get", "--config", p, "mint_record_path"}, &stdout, &stderr); code != 0 || stdout.String() != tc.out {
-				t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, stdout.String(), stderr.String(), tc.out)
-			}
-		})
-	}
-}
-
 // dirState is every entry of dir with its bytes and modification time.
 func dirState(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -322,12 +303,18 @@ func TestConfigSet(t *testing.T) {
 func TestConfigGet(t *testing.T) {
 	rows := []struct {
 		name    string
+		fixture string // the config file; configFixtureConfigured when empty
 		args    []string
 		code    int
 		out     string
 		jsonOut map[string]any
 		errSub  string
 	}{
+		{name: "mint_record_path unset prints unset", args: []string{"get", "--config", "{cfg}", "mint_record_path"}, out: "(unset)\n"},
+		{name: "mint_record_path reads back once set", fixture: configFixtureConfigured + "mint_record_path: " + configFixtureRecordPath + "\n",
+			args: []string{"get", "--config", "{cfg}", "mint_record_path"}, out: configFixtureRecordPath + "\n"},
+		{name: "mint_record_path as json", fixture: configFixtureConfigured + "mint_record_path: " + configFixtureRecordPath + "\n",
+			args: []string{"get", "--config", "{cfg}", "--json", "mint_record_path"}, jsonOut: map[string]any{"mint_record_path": configFixtureRecordPath}},
 		{name: "AC8 json lists every readable key", args: []string{"get", "--config", "{cfg}", "--json"},
 			jsonOut: map[string]any{
 				"attestation.configured.type": "env", "attestation.configured.source": "SRC_VAR",
@@ -354,7 +341,11 @@ func TestConfigGet(t *testing.T) {
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(p, []byte(configFixtureConfigured), 0o600); err != nil {
+			fixture := tc.fixture
+			if fixture == "" {
+				fixture = configFixtureConfigured
+			}
+			if err := os.WriteFile(p, []byte(fixture), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			args := make([]string, len(tc.args))

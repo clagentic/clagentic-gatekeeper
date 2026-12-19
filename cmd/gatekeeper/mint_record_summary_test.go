@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,6 +28,7 @@ const summaryRecord = `{"time":"2026-12-19T01:00:00Z","command":"mint","role":"b
 {"time":"2026-12-19T07:00:00Z","command":"mint-a2a","audience":"peer","caller":{"subject":"b","source":"configured","grade":"harness"},"requested_repositories":[],"outcome":"ok"}
 {"time":"2026-12-17T07:00:00Z","command":"mint","role":"builder","caller":{"subject":"a","source":"assertion"},"requested_repositories":[],"outcome":"ok"}
 this is not json
+
 {"time":"not a time","outcome":"ok"}
 `
 
@@ -60,6 +63,8 @@ func TestMintRecordSummary(t *testing.T) {
 		code      int
 		errSub    string
 		want      *recordSummary // compared after File is cleared
+		text      []string       // run without --json; stdout must contain each
+		failOut   bool           // stdout refuses writes; run without --json
 	}{
 		{name: "AC1 the window excludes older lines and groups by command, source, subject and outcome", record: summaryRecord, since: "24h", want: &wantWindow},
 		{name: "AC1 an RFC 3339 since is the same window", record: summaryRecord, since: "2026-12-18T12:00:00Z", want: &wantWindow},
@@ -80,6 +85,9 @@ func TestMintRecordSummary(t *testing.T) {
 		{name: "AC2 --file names a missing file", missing: true, viaFile: true, code: exitNoRecord, errSub: "does not exist"},
 		{name: "an empty file is a summary of zero, not a missing record", record: "", since: "24h", want: &recordSummary{
 			Since: "2026-12-18T12:00:00Z", Until: "2026-12-19T12:00:00Z", Commands: []commandCount{}, Outcomes: []nameCount{}}},
+		{name: "the text form carries the same counts", record: summaryRecord, viaFile: true, since: "24h", text: []string{
+			"total: 7\n", "unparsed: 2\n", "command mint: 6\n", "command mint-a2a: 1\n", "  source (no identity): 1\n", "    subject a: 2\n", "outcome error: 2\n"}},
+		{name: "a write error on stdout exits non-zero with a stderr line", record: summaryRecord, viaFile: true, failOut: true, code: exitRefused, errSub: "write summary"},
 		{name: "a bad --since is usage", record: summaryRecord, since: "yesterday", code: exitUsage, errSub: "--since"},
 	}
 	for _, tc := range rows {
@@ -95,7 +103,10 @@ func TestMintRecordSummary(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			args := []string{"summary", "--json"}
+			args := []string{"summary"}
+			if tc.text == nil && !tc.failOut {
+				args = append(args, "--json")
+			}
 			if tc.viaFile {
 				args = append(args, "--file", recPath)
 			} else {
@@ -115,7 +126,11 @@ func TestMintRecordSummary(t *testing.T) {
 			before := dirState(t, dir)
 
 			var stdout, stderr bytes.Buffer
-			code := runMintRecord(args, func() time.Time { return summaryNow }, &stdout, &stderr)
+			var out io.Writer = &stdout
+			if tc.failOut {
+				out = failingWriter{}
+			}
+			code := runMintRecord(args, func() time.Time { return summaryNow }, out, &stderr)
 			if code != tc.code {
 				t.Fatalf("exit %d, want %d; stderr: %s", code, tc.code, stderr.String())
 			}
@@ -124,6 +139,14 @@ func TestMintRecordSummary(t *testing.T) {
 			}
 			if after := dirState(t, dir); !reflect.DeepEqual(before, after) {
 				t.Errorf("the run changed the directory (bytes or mtime):\nbefore %v\nafter  %v", before, after)
+			}
+			if tc.text != nil {
+				for _, want := range tc.text {
+					if !strings.Contains(stdout.String(), want) {
+						t.Errorf("text lacks %q:\n%s", want, stdout.String())
+					}
+				}
+				return
 			}
 			if tc.want == nil {
 				if stdout.Len() != 0 {
@@ -146,19 +169,7 @@ func TestMintRecordSummary(t *testing.T) {
 	}
 }
 
-// The text form carries the same counts as the JSON form.
-func TestMintRecordSummaryText(t *testing.T) {
-	recPath := filepath.Join(t.TempDir(), "mints.jsonl")
-	if err := os.WriteFile(recPath, []byte(summaryRecord), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var stdout, stderr bytes.Buffer
-	if code := runMintRecord([]string{"summary", "--file", recPath, "--since", "24h"}, func() time.Time { return summaryNow }, &stdout, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, stderr.String())
-	}
-	for _, want := range []string{"total: 7\n", "unparsed: 2\n", "command mint: 6\n", "command mint-a2a: 1\n", "  source (no identity): 1\n", "    subject a: 2\n", "outcome error: 2\n"} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Errorf("text lacks %q:\n%s", want, stdout.String())
-		}
-	}
-}
+// failingWriter is a stdout that refuses every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write refused") }

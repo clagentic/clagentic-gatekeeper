@@ -102,6 +102,12 @@ merge:
     - cmd: "GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go make live-test LIVETEST_ARGS=--no-runtime"
       description: "Run the live harness on the merged tree without a runtime CLI: self-check fresh and stale, and old-kid verification after a key rotation."
       on_failure: warn
+    # Last step: the evidence check for the sidecar and OS-user provider removal.
+    # Read-only. Single command, no shell operators. on_failure is warn: it
+    # reports a window, it does not gate the merge.
+    - cmd: "/usr/local/bin/gatekeeper mint-record summary --config /etc/clagentic/gatekeeper/config.yaml --since 1h"
+      description: "The PR 80 evidence check: summarise the last hour of the mint record by command, caller source, subject and outcome. At merge it is expected to read exit 3 (the record was just turned on and no file exists yet) or zero mints. run_post_merge re-runs it within the hour after the first lane mint following install, and at least one mint line must show."
+      on_failure: warn
 
 # roles (lr-9c7f47): this repo declares its OWN role -> verb-set taxonomy
 # rather than relying on provisioning.roles.DEFAULT_ROLE_VERBS, so that the
