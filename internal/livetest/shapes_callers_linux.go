@@ -19,6 +19,10 @@ import (
 
 const callerRepo = "example/example-repo"
 
+// deprecatedConfigLinePrefix starts the stderr line mint prints when it falls
+// back to the working directory's config.yaml.
+const deprecatedConfigLinePrefix = "gatekeeper: deprecated: using ./config.yaml"
+
 // callerForm is the way one caller invokes mint.
 type callerForm struct {
 	id   string
@@ -195,7 +199,17 @@ func checkMinted(f callerForm, res procResult, assertion bool, def string) error
 		}
 	}
 	if !assertion {
-		if res.Stderr != "" {
+		stderr := res.Stderr
+		if f.noConfig {
+			// A caller that passes no --config reads the working directory's file,
+			// and the one deprecation line for that is the only stderr it may see.
+			line, rest, _ := strings.Cut(stderr, "\n")
+			if !strings.HasPrefix(line, deprecatedConfigLinePrefix) {
+				return fmt.Errorf("a caller with no --config saw no deprecation line on stderr: %.300s", res.Stderr)
+			}
+			stderr = rest
+		}
+		if stderr != "" {
 			return fmt.Errorf("stderr is not empty with no assertion configured: %.300s", res.Stderr)
 		}
 		return nil
