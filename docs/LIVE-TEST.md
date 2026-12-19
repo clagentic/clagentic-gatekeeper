@@ -119,26 +119,18 @@ server inside the harness; credentials come from the environment broker:
 | `mint/tampered-assertion-refused` | A delivered assertion whose payload no longer matches its signature is refused. |
 
 Mint callers, always run. One shape per way a consumer invokes `gatekeeper mint`
-(its exact argv, role, identity source and broker), each in both configurations,
-named `mint-caller/<form>/<configuration>`:
-
-- `no-assertion`: no assertion provider configured. The identity is a session
-  sidecar the caller inherits. The output must be exactly what it was before the
-  assertion provider existed: the bare token and a newline (or, with `--json`,
-  exactly `token`, `expires_at` and `app_slug`), and an empty stderr.
-- `assertion`: the assertion provider configured and an assertion delivered
-  through the process adapter, for the definition that carries the role. The
-  bare output is unchanged; `--json` adds `identity`; stderr carries the audit
-  line naming subject and grade.
+(its exact argv, role, identity source and broker), named
+`mint-caller/<form>/assertion`: the assertion provider configured and an
+assertion delivered through the process adapter, for the definition that
+carries the role. The bare output is the token and a newline; `--json` adds
+`identity`; stderr carries the audit line naming subject and grade.
 
 | Form | What it is |
 |------|------------|
 | `token-helper-<name>` | A configured token helper: the session environment inherited, no repository forwarded. The roles are builder, reviewer, merger and reader; one form passes `--json`; one passes no `--config`, so the working directory's `config.yaml` is read; `token-helper-health-probe` asks for a role the config does not know and must be refused before any identity or credential is touched. |
 | `direct-exec-<role>` | A script that executes the binary with `--repo` and `--config` and the secret-store login (`BROKER_ROLE_ID`, `BROKER_SECRET_ID`) in its environment, for builder, reviewer, merger, security and reader. The broker is the OpenBao broker against a stand-in inside the harness that checks the login, so the real login and read path runs; the token request must be scoped to the repository. |
-| `configured-env-source` | A harness that sets the configured subject, instance and session variables in the mint process's own environment (named `mint-caller/configured-env-source`, with no configuration suffix). Four cases: permitted, with the identity (source configured, grade harness, both ids) in `--json` and on the audit line; a role with `min_grade: workload` refused naming the grade; a subject no role entitles refused; and the sidecar session variable also set, where the configured identity is still the one used. Refusals read no credential. |
-| `daemon-no-identity-os-user-default` | A daemon that passes no identity at all, with no `allow_os_user` key. Nothing can answer, since the OS-user provider is off by default: the mint is refused as an unresolvable identity, nothing is printed, and no credential is read. |
-| `daemon-no-identity-os-user-explicit-false` | The same with `allow_os_user: false`: refused identically. |
-| `daemon-no-identity-os-user-explicit-true` | The same with `allow_os_user: true`: the OS-user provider answers, the mint succeeds, stderr carries the deprecation warning, and no assertion audit line is written. |
+| `configured-env-source` | A harness that sets the configured subject, instance and session variables in the mint process's own environment (named `mint-caller/configured-env-source`, with no configuration suffix). Four cases: permitted, with the identity (source configured, grade harness, both ids) in `--json` and on the audit line; a role with `min_grade: workload` refused naming the grade; a subject no role entitles refused; and a variable a former harness set to mark a subagent also set, where the configured identity is still the one used. Refusals read no credential. |
+| `daemon-no-identity/<configuration>` | A daemon that passes no identity at all, with the assertion provider configured (`assertion`) or not (`no-assertion`). Nothing can answer: the mint is refused as an unresolvable identity, nothing is printed, no credential is read, and the OS user the daemon runs as is never offered. |
 
 Only the git host's token endpoint (and the stand-in secret store) is not real;
 the identity, entitlement, grade and refusal decisions all run in the real
@@ -158,8 +150,8 @@ nothing else:
 | `runtime-claude-code/compound-command` | A compound command is delivered the variable and not denied. |
 | `runtime-claude-code/unruled-command-still-prompts` | A command no rule covers is still denied, so the single allow rule opened nothing else. |
 | `runtime-claude-code/read-only-commands-no-new-prompt` | With only the rule `hooks-install` writes (no rule for any command the shape runs), `date`, `pwd`, `ls`, `cat`, `head`, `wc`, `ls \| wc -l` and `echo` run with no permission denial, and the file they read is printed. `compound-command` is the mixed counterpart: a read-only utility next to a program is still delivered the variable. |
-| `runtime-claude-code/foreground-subagent-mint/<configuration>` | A foreground subagent runs `mint`. With the assertion configured it mints from the assertion the hook delivered to that agent (an audit line is printed); with none it mints from the sidecar the runtime's environment selects and prints nothing else. |
-| `runtime-claude-code/background-subagent-mint/<configuration>` | The same for a background subagent. |
+| `runtime-claude-code/foreground-subagent-mint/assertion` | A foreground subagent runs `mint` and mints from the assertion the hook delivered to that agent (an audit line is printed). |
+| `runtime-claude-code/background-subagent-mint/assertion` | The same for a background subagent. |
 
 Sandboxed runtime shapes: each is one headless session registered by
 `hooks-install --allow-rewritten` (so with no export-prefix allow rule) and a
