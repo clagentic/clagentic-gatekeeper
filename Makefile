@@ -32,7 +32,7 @@ check: vet test
 # Builds this tree and runs the real caller shapes against an isolated serve in
 # a private temporary directory (docs/LIVE-TEST.md). One JSON line per shape on
 # stdout; the exit status is non-zero when any shape fails. Pass flags with
-#   make live-test LIVETEST_ARGS="--runtime-cli /path/to/runtime"
+#   make live-test LIVETEST_ARGS="--shape mint-caller/"
 LIVETEST_ARGS ?=
 
 live-test:

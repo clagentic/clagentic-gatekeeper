@@ -52,10 +52,14 @@ func main() {
 	case "config":
 		os.Exit(runConfig(os.Args[2:], os.Stdout, os.Stderr))
 	case "hook":
-		os.Exit(runHook(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
-	case "hooks-install", "render-agent", "self-check", "serve-restart", "serve-install", "serve-revert":
+		os.Exit(runHook(os.Args[2:], os.Stdout, os.Stderr))
+	case "hooks-install":
+		// Removed: it exits before reading a flag or touching a settings file.
+		fmt.Fprintln(os.Stderr, removedAdapterNote("hooks-install"))
+		os.Exit(1)
+	case "render-agent", "self-check", "serve-restart", "serve-install", "serve-revert":
 		run := map[string]func([]string, io.Writer) error{
-			"hooks-install": runHooksInstall, "render-agent": runRenderAgent, "self-check": runSelfCheck,
+			"render-agent": runRenderAgent, "self-check": runSelfCheck,
 			"serve-restart": runServeRestart, "serve-install": runServeInstall, "serve-revert": runServeRevert,
 		}[os.Args[1]]
 		if err := run(os.Args[2:], os.Stdout); err != nil {
@@ -86,9 +90,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  serve-restart --binary <path> [--unit <unit>] [--expect-commit <sha>] [--wait <duration>] [--socket <path>] [--config <path>]   (restart an active serve unit, wait for the socket, read back the running commit)")
 	fmt.Fprintln(os.Stderr, "  serve-install [--unit <unit>] [--unit-dir <dir>] [--binary <path>] [--config <path>] [--user <user>] [--group <group>] [--backup-dir <dir>] [--force] [--dry-run]   (install or update the serve unit from the template and migrate the config; daemon-reload, never a restart)")
 	fmt.Fprintln(os.Stderr, "  serve-revert --manifest <path> [--force]   (undo a serve-install run from its backup manifest)")
-	fmt.Fprintln(os.Stderr, "  hook claude-code <session-start|subagent-start|pre-tool-use-bash|subagent-stop|user-prompt-submit> --socket <path> --state-dir <dir> [--mode warn|enforce]   (reads the hook JSON on stdin)")
 	fmt.Fprintln(os.Stderr, "  hook process --socket <path> [--definition <name>] [--origin <origin>]   (prints "+hookEnvName+"=<dir> for a launcher's child)")
-	fmt.Fprintln(os.Stderr, "  hooks-install --runtime claude-code --settings <path> --socket <path> [--mode warn|enforce] [--remove] [--dry-run]")
 	fmt.Fprintln(os.Stderr, "  render-agent --runtime claude-code [--definitions-dir <dir>] <definition>")
 	fmt.Fprintln(os.Stderr, "  config set --config <path> [--check] KEY=VALUE...   (set attestation.configured.{type,source,agent_id_source,session_id_source}, roles.<role>.entitled_identities=[a, b] or roles.<role>.min_grade; backs up, then writes atomically)")
 	fmt.Fprintln(os.Stderr, "  config get --config <path> [--json] [KEY...]   (read the same keys; no KEY lists them all)")
