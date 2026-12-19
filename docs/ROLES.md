@@ -161,8 +161,8 @@ roles:
 ```
 
 Gate 2 (the App-slug binding) is unchanged and still required. An identity from
-the configured provider, a sidecar or the OS-user fallback is entitled by
-`entitled_identities` exactly as above, and `min_grade` does not apply to it.
+the configured provider is entitled by `entitled_identities` exactly as above,
+and is graded `harness`, so a role with `min_grade: workload` refuses it.
 
 ### Returned identity: the verified App slug travels with the token
 

@@ -50,10 +50,10 @@ func (e *Env) newMintFixture(withAssertion bool) (*mintFixture, error) {
 	fmt.Fprintf(&cfg, "github:\n  owner: example\n  api_base: %s\nbroker:\n  type: env\nroles:\n", srv.URL)
 	if withAssertion {
 		cfg.WriteString(role("builder", "") + role("merger", ""))
-		fmt.Fprintf(&cfg, "attestation:\n  allow_os_user: false\n  assertion:\n    issuers:\n      - iss: unix://%s\n        jwks: %s\n", e.Sock, e.JWKSFile)
+		fmt.Fprintf(&cfg, "attestation:\n  assertion:\n    issuers:\n      - iss: unix://%s\n        jwks: %s\n", e.Sock, e.JWKSFile)
 	} else {
 		cfg.WriteString(role("builder", "    entitled_identities:\n      - example-configured-caller\n"))
-		cfg.WriteString("attestation:\n  allow_os_user: false\n  configured:\n    type: env\n    source: LIVETEST_CALLER\n")
+		cfg.WriteString("attestation:\n  configured:\n    type: env\n    source: LIVETEST_CALLER\n")
 		env = append(env, "LIVETEST_CALLER=example-configured-caller")
 	}
 	path := filepath.Join(e.Dir, fmt.Sprintf("mint-%d.yaml", len(e.mintConfigs())))
