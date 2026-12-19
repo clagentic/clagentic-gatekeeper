@@ -533,17 +533,9 @@ what it finds. Nothing a client sends can change who the kernel says it is.
 
 Every command that names the issuer socket resolves it in one order: the
 `--socket` flag, then `identity.socket_path` from `--config`, then
-`/run/clagentic-gatekeeper/identity.sock`. `hooks-install` takes
-an optional `--allow-rewritten` setting (off by default): a rewritten Bash call
-then carries `permissionDecision: allow` and no export-prefix allow rule is
-added. It is meant only for sessions that run under the runtime's sandbox, where
-the sandbox and the deny rules are the bound; see `docs/RUNTIME-HOOKS.md`
-("Allow with the rewrite"). It also takes a repeatable `--deliver-command <glob>`
-(off by default): with any given, only a Bash call that is exactly one simple
-command matching a glob is rewritten and every other call is left alone; see
-`docs/RUNTIME-HOOKS.md` ("Deliver only listed commands"). The commands a hook or a registration
-runs (`hook`, `hooks-install`) have no built-in default: they need `--socket` or
-a `--config` that sets `identity.socket_path`. A socket path from any of these
+`/run/clagentic-gatekeeper/identity.sock`. The launcher command `hook process`
+has no built-in default: it needs `--socket` or a `--config` that sets
+`identity.socket_path`. A socket path from any of these
 must be absolute and at most 107 bytes (the unix socket path limit); a relative
 or longer one is refused, naming the flag or the key. The same absolute-path
 rule applies to every other path the config names: `identity.key_path`,
@@ -652,10 +644,7 @@ Migration: a unit that already has `StateDirectory=` and a config with no
 `identity.spawn_root` moves to `<StateDirectory>/spawn` at its next restart,
 which empties the old root once; a config that sets a persistent
 `identity.spawn_root` keeps its value, and `serve-install` removes one that lies
-inside the `RuntimeDirectory` (see "Installing and updating the unit"). The hook also handles a missing directory: a missing session
-directory is answered with one new session assertion (the same definition), and
-a stale child record is dropped and the child issued again, at most one session
-re-issue per hook event, so live sessions recover on their next call.
+inside the `RuntimeDirectory` (see "Installing and updating the unit").
 `serve-restart` prints the spawn root the running serve resolved, its source and
 whether it is volatile, read from that process's environment and command line.
 `serve` creates the final component of the spawn root when it is missing and
@@ -969,8 +958,7 @@ misbehaved or silently did nothing; each is now refused, naming the key or flag:
 - a relative path in `identity.socket_path`, `jwks_path`, `key_path`,
   `definitions_dir` or `spawn_root` was already refused; the same rule now
   covers `attestation.configured.source` (type `file`), and the socket flags of
-  `serve`, `issue-session`, `issue-child`, `hook`, `hooks-install` and
-  `self-check`;
+  `serve`, `issue-session`, `issue-child`, `hook process` and `self-check`;
 - an `identity.socket_path` or `--socket` longer than 107 bytes;
 - `github.owner` was never read. `gatekeeper mint --repo owner/name` now refuses
   an owner that differs from it. A bare `--repo name` is resolved against it, and
@@ -1015,6 +1003,55 @@ warning and are not reported twice. The removed `attestation.sidecar`,
 keys: they refuse the load (see "Migrating off the sidecar and OS-user
 providers"). A config with no unknown key writes
 nothing, so a caller that requires an empty stderr from `mint` is unaffected.
+
+## Migrating off the Claude Code hook adapter
+
+`gatekeeper hook claude-code <event>` (every event: `session-start`,
+`subagent-start`, `pre-tool-use-bash`, `subagent-stop`, `user-prompt-submit`) and
+`gatekeeper hooks-install` were removed, with every flag they took. Invoking
+either now exits 1, prints a line naming the removal and this section on stderr,
+writes nothing to stdout and touches no state directory or settings file. A
+runtime reads exit 1 from a hook as a non-blocking error, so a registration that
+was not removed does not stop a tool call; it only reports the error on every
+event until it is removed.
+
+What to do:
+
+1. Remove the registrations. In each Claude Code settings file that
+   `hooks-install` wrote to, delete the `hooks` entries whose command runs
+   `gatekeeper hook claude-code` (`SessionStart`, `UserPromptSubmit`,
+   `SubagentStart`, `SubagentStop`, `PreToolUse`) and the allow rule
+   `Bash(export CLAGENTIC_IDENTITY_DIR=*)` if it was added. Entries and rules
+   that other tools wrote stay as they are. The hook state directory the adapter
+   kept (`hook.log`, `shapes.jsonl`, session records) is no longer read and can
+   be deleted.
+2. Take identity from `attestation.configured` instead (see "Configuring your own
+   attestation source (layer 1a)"). A hook of your own, which reads the runtime's
+   payload, exports the subject, the agent id and the session id into the
+   environment of the process that runs `gatekeeper mint`, and the config names
+   those variables:
+
+   ```
+   gatekeeper config set --config <path> \
+     attestation.configured.type=env \
+     attestation.configured.source=<subject variable> \
+     attestation.configured.agent_id_source=<agent id variable> \
+     attestation.configured.session_id_source=<session id variable>
+   ```
+
+   An identity from this layer has grade `harness`; a role's `entitled_identities`
+   and `min_grade` apply to it as described there.
+3. `CLAGENTIC_IDENTITY_DIR` is no longer delivered into Bash commands by a
+   gatekeeper hook. A launcher that starts a runtime as a subprocess still gets
+   it from `gatekeeper hook process` (see `docs/RUNTIME-HOOKS.md`), and
+   `gatekeeper render-agent`, `serve`, `issue-session`, `issue-child` and `mint`
+   are unchanged.
+
+Config: no key was read only by the removed commands, so no key is retired or
+refused by this change. The adapter took its settings from its own command line
+(the state directory, the mode, the refresh interval and the Bash-rewrite
+options), and `identity.socket_path` is still read by every other client
+command.
 
 ## Editing the mint config (`gatekeeper config`)
 
