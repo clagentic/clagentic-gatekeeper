@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -168,8 +167,3 @@ func TestMintRecordSummary(t *testing.T) {
 		})
 	}
 }
-
-// failingWriter is a stdout that refuses every write.
-type failingWriter struct{}
-
-func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write refused") }
