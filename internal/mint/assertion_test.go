@@ -57,7 +57,7 @@ func TestAssertionRoleInCeilingMintsAndAuditNamesSubjectAndGrade(t *testing.T) {
 		map[string]mint.RoleBinding{"builder": assertionBinding("")},
 		func(ev mint.AuditEvent) { events = append(events, ev) })
 
-	res, err := svc.MintAttributed(context.Background(), attestation.DomainLocal, "builder", nil)
+	res, err := svc.MintAttributed(context.Background(), "builder", nil)
 	if err != nil {
 		t.Fatalf("MintAttributed: %v", err)
 	}

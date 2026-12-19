@@ -13,16 +13,11 @@
 //     through CLAGENTIC_IDENTITY_DIR is tried first. Unset delivery falls
 //     through; any other failure is a hard error and no later provider runs.
 //  1. Configured provider — a deployment points Resolver at its own
-//     identity source (env var or file) via config.yaml. Takes precedence
-//     when configured. Once it answers, no later layer is consulted, in any
-//     mint domain: its identity is entitled or refused on its own.
-//  2. Sidecar adapter — reads a session-scoped identity file written by an
-//     external harness (e.g. the crew-manifest plugin), when present. This
-//     package does not assume any specific harness exists; the sidecar path
-//     itself is supplied by config, never hardcoded.
-//  3. Built-in fallback — the OS-reported invoking user. Deprecated: appended
-//     only under the opt-in attestation.allow_os_user: true; the config layer
-//     sets ChainConfig.OmitOSUser otherwise.
+//     identity source (env var or file) via config.yaml. Once it answers, no
+//     later layer is consulted: its identity is entitled or refused on its own.
+//
+// A caller neither layer identifies is refused with ErrNoIdentity. There is no
+// fallback to the OS user or to a file a harness left behind.
 //
 // No agent names, org names, or other deployment-specific identities are
 // hardcoded anywhere in this package (workspace rule 11 / build-to-share).
@@ -39,9 +34,9 @@ type Identity struct {
 	// account, an OS username). Its meaning is defined by whichever Provider
 	// resolved it, not by this package.
 	Subject string
-	// Source names the provider that resolved Subject (e.g. "configured",
-	// "sidecar", "builtin"), for audit/debugging. It is not itself part of
-	// the trust decision.
+	// Source names the provider that resolved Subject ("assertion" or
+	// "configured"), for audit/debugging. It is not itself part of the trust
+	// decision.
 	Source string
 
 	// Roles, Grade and Issuer are set by the assertion provider
@@ -59,32 +54,6 @@ type Identity struct {
 	// other provider. They are never part of the trust decision.
 	InstanceID string
 	SessionID  string
-
-	// The fields below carry structured-sidecar ATTRIBUTION context
-	// (lr-f1bfe8) for audit/observability — which parent session spawned
-	// which unit of work. They are populated only by a provider that reads
-	// a structured sidecar record (see SidecarConfig.IdentityField); every
-	// other provider leaves them empty. None of them are part of the trust
-	// decision (Subject/Source remain the only fields mint's entitlement
-	// check consults) — they exist purely so a resolved Identity can carry
-	// cross-attribution context through to whatever logs or audits the
-	// mint decision, without gatekeeper needing any crew-specific
-	// knowledge of what these values mean.
-
-	// ParentSessionID is the id of the session/process that spawned the
-	// caller this Identity attests, when the sidecar record carries one.
-	ParentSessionID string
-	// SpawnID is the id of this specific spawn/invocation, when the
-	// sidecar record carries one.
-	SpawnID string
-	// AgentType is a generic, roster-agnostic classification of the caller
-	// (e.g. "builder", "reviewer"), when the sidecar record carries one.
-	// Never an agent's proper name — that lives in Subject.
-	AgentType string
-	// SpawnedAt is the sidecar record's own timestamp string for when the
-	// spawn started, when the record carries one. Passed through verbatim;
-	// this package does not parse or validate its format.
-	SpawnedAt string
 }
 
 // Provider resolves the attested invoking identity from one identity
@@ -102,11 +71,15 @@ type Provider interface {
 // not a failure of the provider itself.
 var ErrNoIdentity = fmt.Errorf("attestation: no identity available")
 
+// ErrAssertionRequired is returned by a mint that crosses a trust boundary and
+// accepts an Identity Assertion only, when none was delivered. It is a refusal,
+// never a fallback to another identity source.
+var ErrAssertionRequired = fmt.Errorf("attestation: an identity assertion is required and none was delivered; configure attestation.assertion and launch the caller with %s set", IdentityDirEnv)
+
 // Resolver tries a fixed, ordered chain of Providers and returns the first
-// attested identity found. The order is fixed by NewResolver: configured
-// provider, then sidecar adapter, then built-in fallback — a deployment
-// customizes each layer's behavior (or omits it) via config, but never
-// reorders the chain.
+// attested identity found. The order is fixed by NewChain: assertion provider,
+// then configured provider — a deployment customizes each layer's behavior (or
+// omits it) via config, but never reorders the chain.
 type Resolver struct {
 	providers []Provider
 }

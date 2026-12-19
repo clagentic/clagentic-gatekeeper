@@ -281,7 +281,7 @@ func TestJWKSFileWritableByOthersIsRefused(t *testing.T) {
 	}
 }
 
-func TestChainOrderAssertionFirstAndOSUserOptional(t *testing.T) {
+func TestChainOrderAssertionFirstThenConfigured(t *testing.T) {
 	s := newSigner(t, "k1")
 	asr, err := NewAssertionProvider(AssertionConfig{Issuers: []AssertionIssuer{{Iss: testIss, JWKS: jwksFile(t, s)}}})
 	if err != nil {
@@ -313,20 +313,11 @@ func TestChainOrderAssertionFirstAndOSUserOptional(t *testing.T) {
 			t.Fatalf("got %+v, %v", id, err)
 		}
 	})
-	t.Run("OS user omitted", func(t *testing.T) {
+	t.Run("nothing delivered and nothing configured refuses", func(t *testing.T) {
 		os.Unsetenv(IdentityDirEnv)
-		r, _ := NewChain(ChainConfig{OmitOSUser: true})
+		r, _ := NewChain(ChainConfig{Assertion: asr})
 		if _, err := r.Resolve(context.Background()); !errors.Is(err, ErrNoIdentity) {
 			t.Fatalf("got %v, want ErrNoIdentity", err)
-		}
-	})
-	t.Run("OS user kept by default and reported", func(t *testing.T) {
-		os.Unsetenv(IdentityDirEnv)
-		var warned []Identity
-		r, _ := NewChain(ChainConfig{OSUserWarn: func(id Identity) { warned = append(warned, id) }})
-		id, err := r.Resolve(context.Background())
-		if err != nil || id.Source != "builtin" || len(warned) != 1 {
-			t.Fatalf("got %+v, %v, warned %d", id, err, len(warned))
 		}
 	})
 }

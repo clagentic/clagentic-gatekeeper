@@ -1,27 +1,26 @@
 // Package a2amint orchestrates the A2A (agent-to-agent, remote-facing) mint
-// path: resolve the attested caller identity under the A2A domain's
-// fail-closed MISS policy -> check role/audience entitlement
-// (internal/a2apolicy) -> on permit, broker issuance via internal/a2atoken's
-// B3 exchange (gatekeeper-signed assertion -> OpenBao JWT-auth login ->
-// identity/oidc/token/<role> read). It has no I/O of its own beyond its
-// injected dependencies, mirroring internal/mint's shape for the GitHub
-// domain.
+// path: resolve the attested caller identity from an Identity Assertion only
+// -> check role/audience entitlement (internal/a2apolicy) -> on permit, broker
+// issuance via internal/a2atoken's B3 exchange (gatekeeper-signed assertion ->
+// OpenBao JWT-auth login -> identity/oidc/token/<role> read). It has no I/O of
+// its own beyond its injected dependencies, mirroring internal/mint's shape
+// for the GitHub domain.
 //
 // Every mint decision is recorded in GATEKEEPER'S OWN audit record — caller
-// identity, resolved A2A role, requested audience, and parent session id —
-// per lr-890fae comment #5 (AC4-successor): the peer-facing token itself
-// carries only a native "sub" claim (the caller's OpenBao entity id) and a
-// TTL bound, nothing else, because OpenBao's identity/oidc role template
-// cannot carry additional custom claims today (openbao lr-fbbf32 comment
-// #12 / lr-1e7c97, an unresolved upstream parser bug). OpenBao's own audit
-// device remains the mint-of-record for the issuance event; this package's
-// audit hook is a SEPARATE, additional record of the authorization decision
-// gatekeeper itself made, not a restatement of the wire token.
+// identity, resolved A2A role and requested audience — per lr-890fae comment
+// #5 (AC4-successor): the peer-facing token itself carries only a native "sub"
+// claim (the caller's OpenBao entity id) and a TTL bound, nothing else,
+// because OpenBao's identity/oidc role template cannot carry additional custom
+// claims today (openbao lr-fbbf32 comment #12 / lr-1e7c97, an unresolved
+// upstream parser bug). OpenBao's own audit device remains the mint-of-record
+// for the issuance event; this package's audit hook is a SEPARATE, additional
+// record of the authorization decision gatekeeper itself made, not a
+// restatement of the wire token.
 //
-// Fail-closed by construction: an unresolvable attestation, or an identity
-// not entitled to the requested audience, refuses BEFORE any broker read and
-// BEFORE any OpenBao issuance call — no token material is ever returned, and
-// the refusal is audited exactly like a permit.
+// Fail-closed by construction: a caller that delivered no Identity Assertion,
+// or an identity not entitled to the requested audience, refuses BEFORE any
+// broker read and BEFORE any OpenBao issuance call — no token material is ever
+// returned, and the refusal is audited exactly like a permit.
 package a2amint
 
 import (
@@ -50,10 +49,6 @@ type AuditEvent struct {
 	Role string
 	// Audience is the requested peer audience/scope.
 	Audience string
-	// ParentSessionID carries attribution context from the resolved
-	// Identity when the attestation source captured one (structured
-	// sidecar record) — empty when the source did not carry it.
-	ParentSessionID string
 	// Permitted reports whether this event is a successful mint (true) or
 	// a fail-closed refusal (false).
 	Permitted bool
@@ -77,12 +72,11 @@ type AuditFunc func(AuditEvent)
 // key of its own for the peer-facing token and performs no in-process
 // signing of it (AC3) — OpenBao is the exclusive issuer.
 type Service struct {
-	// DomainResolver resolves the attested caller identity under
-	// attestation.DomainA2A's fail-closed MISS policy: a per-spawn
-	// attestation miss refuses outright rather than falling through to a
-	// lower-priority (e.g. session) provider, closing the confused-deputy
-	// path a remote-facing mint cannot tolerate.
-	DomainResolver *attestation.DomainResolver
+	// Resolver resolves the attested caller identity. A remote-facing mint
+	// accepts an Identity Assertion only, so the caller passes the assertion
+	// provider; an identity from any other source refuses with
+	// attestation.ErrAssertionRequired, as does a nil Resolver.
+	Resolver attestation.Provider
 	// Policy is the config-driven A2A entitlement gate (identity -> role ->
 	// permitted audiences). A nil or empty-built Policy fails every
 	// request closed, matching a deployment with no a2a_mapping configured.
@@ -222,14 +216,34 @@ func auditReason(err error) string {
 	return err.Error()
 }
 
+// resolveAssertion returns the caller's identity when an Identity Assertion
+// vouches for it, and attestation.ErrAssertionRequired otherwise. A hard error
+// from the provider (a forged or expired assertion) is returned as-is.
+func (s *Service) resolveAssertion(ctx context.Context) (attestation.Identity, error) {
+	if s.Resolver == nil {
+		return attestation.Identity{}, attestation.ErrAssertionRequired
+	}
+	identity, err := s.Resolver.Resolve(ctx)
+	if err != nil {
+		if errors.Is(err, attestation.ErrNoIdentity) {
+			return attestation.Identity{}, attestation.ErrAssertionRequired
+		}
+		return attestation.Identity{}, err
+	}
+	if identity.Source != attestation.SourceAssertion {
+		return attestation.Identity{}, attestation.ErrAssertionRequired
+	}
+	return identity, nil
+}
+
 // Mint resolves the attested A2A caller identity, checks it is entitled to
 // request audience, and — only on permit — brokers issuance of a
 // peer-facing token scoped to that caller's own OpenBao entity via
 // internal/a2atoken.
 //
 // Fail-closed at every gate, in order, each BEFORE any OpenBao call:
-//  1. Attestation: an unresolvable identity (attestation.ErrPerSpawnRequired
-//     or any other attestation error) refuses immediately.
+//  1. Attestation: no Identity Assertion (attestation.ErrAssertionRequired)
+//     or any other attestation error refuses immediately.
 //  2. Entitlement: a *a2apolicy.DeniedError (identity absent from the
 //     mapping, or its role does not cover audience) refuses immediately.
 //  3. Config completeness: a requested role with no configured AuthRole/
@@ -239,14 +253,8 @@ func auditReason(err error) string {
 // Every outcome — permit or refusal at any gate — is reported to s.Audit
 // before Mint returns.
 func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, error) {
-	if s.DomainResolver == nil {
-		err := fmt.Errorf("a2amint: no attestation domain resolver configured; cannot resolve caller identity")
-		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: err.Error()}, nil, mintrecord.CategoryConfig)
-		return a2atoken.Token{}, err
-	}
-
 	endPhase := deadline.Begin(ctx, "attestation")
-	identity, err := s.DomainResolver.Resolve(ctx, attestation.DomainA2A)
+	identity, err := s.resolveAssertion(ctx)
 	endPhase()
 	if err != nil {
 		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: fmt.Sprintf("resolve attested identity: %v", err)}, nil, categoryOr(ctx, err, mintrecord.CategoryEntitlement))
@@ -257,12 +265,11 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 	// far (empty before the policy check passes).
 	refuse := func(role, reason, category string) {
 		s.decide(AuditEvent{
-			Identity:        identity.Subject,
-			Role:            role,
-			Audience:        audience,
-			ParentSessionID: identity.ParentSessionID,
-			Permitted:       false,
-			Reason:          reason,
+			Identity:  identity.Subject,
+			Role:      role,
+			Audience:  audience,
+			Permitted: false,
+			Reason:    reason,
 		}, &identity, category)
 	}
 
@@ -321,12 +328,11 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 	}
 
 	s.decide(AuditEvent{
-		Identity:        identity.Subject,
-		Role:            role,
-		Audience:        audience,
-		ParentSessionID: identity.ParentSessionID,
-		Permitted:       true,
-		Reason:          fmt.Sprintf("issued for role %q", role),
+		Identity:  identity.Subject,
+		Role:      role,
+		Audience:  audience,
+		Permitted: true,
+		Reason:    fmt.Sprintf("issued for role %q", role),
 	}, &identity, "")
 	return token, nil
 }
