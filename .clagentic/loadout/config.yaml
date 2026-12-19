@@ -81,13 +81,13 @@ merge:
     - cmd: "/usr/local/bin/gatekeeper serve-restart --binary /usr/local/bin/gatekeeper --expect-commit {merged_sha}"
       description: "Restart the serve systemd unit when it is installed and active (one line and exit 0 when it is not installed or not active; an inactive unit is not started), wait until the socket answers, print the restart-to-ready duration, then read back that the running serve process (/proc/<MainPID>/exe version --json) reports the same commit as the installed binary and the merged commit. A mismatch, MainPID 0 or a socket that does not answer in time prints a failure line and exits non-zero."
       on_failure: warn
-    # Live harness against an isolated serve, without a runtime CLI: self-check
-    # (fresh, and stale after one byte of the key set file changes) and an
-    # old-kid token after a key rotation. Its output lands in the merge result.
-    # Same inline Go env values as the install step; a single command with no
-    # shell operators. on_failure is warn: the install already passed.
-    - cmd: "GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go make live-test LIVETEST_ARGS=--no-runtime"
-      description: "Run the live harness on the merged tree without a runtime CLI: self-check fresh and stale, and old-kid verification after a key rotation."
+    # Live harness against an isolated serve: self-check (fresh, and stale after
+    # one byte of the key set file changes) and an old-kid token after a key
+    # rotation. Its output lands in the merge result. Same inline Go env values
+    # as the install step; a single command with no shell operators. on_failure
+    # is warn: the install already passed.
+    - cmd: "GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go make live-test"
+      description: "Run the live harness on the merged tree: self-check fresh and stale, and old-kid verification after a key rotation."
       on_failure: warn
 
 # roles (lr-9c7f47): this repo declares its OWN role -> verb-set taxonomy

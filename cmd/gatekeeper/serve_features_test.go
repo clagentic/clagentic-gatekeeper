@@ -96,7 +96,6 @@ func TestSocketResolutionOrderIsOneForEveryClient(t *testing.T) {
 func TestEverySocketInputRefusesARelativeOrOverlongPath(t *testing.T) {
 	dir, key, defs := identityDeployment(t)
 	cfg := writeConfig(t, dir, deploymentConfig(key, defs, filepath.Join(dir, "spawn"), ""))
-	settings := filepath.Join(dir, "settings.json")
 	long := "/" + strings.Repeat("l", config.MaxSocketPathBytes)
 	for _, bad := range []struct{ name, path, want string }{
 		{"relative", "rel.sock", "absolute"},
@@ -108,10 +107,9 @@ func TestEverySocketInputRefusesARelativeOrOverlongPath(t *testing.T) {
 			"issue-child --socket": func() error {
 				return issueChild([]string{"--socket", bad.path, "--parent-token-file", cfg, "--agent-type", "a", "--agent-id", "b"}, io.Discard, io.Discard)
 			},
-			"hook socket flag":       func() error { _, err := explicitSocket(bad.path, ""); return err },
-			"hook process --socket":  func() error { return runHookProcess([]string{"--socket", bad.path}, io.Discard) },
-			"hooks-install --socket": func() error { return runHooksInstall([]string{"--runtime", "claude-code", "--settings", settings, "--socket", bad.path}, io.Discard) },
-			"self-check --socket":    func() error { return runSelfCheck([]string{"--socket", bad.path}, io.Discard) },
+			"hook socket flag":      func() error { _, err := explicitSocket(bad.path, ""); return err },
+			"hook process --socket": func() error { return runHookProcess([]string{"--socket", bad.path}, io.Discard) },
+			"self-check --socket":   func() error { return runSelfCheck([]string{"--socket", bad.path}, io.Discard) },
 		} {
 			t.Run(bad.name+" "+name, func(t *testing.T) {
 				err := run()

@@ -1,10 +1,21 @@
 package hook
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/clagentic/clagentic-gatekeeper/internal/identity"
 )
+
+// Issuer is the part of the issuer client the process adapter needs.
+type Issuer interface {
+	IssueSession(identity.SessionRequest) (*identity.Issued, error)
+}
+
+// ErrOriginHuman is the one message for a request that names origin human. The
+// adapter never asks for, or synthesises, a human grade; it refuses before any
+// request leaves the process.
+var ErrOriginHuman = errors.New("origin human is never requested by the adapter")
 
 // ProcessAssignment is the process adapter: a launcher that starts a runtime as
 // a child asks for a session before exec and passes the returned assignment to
