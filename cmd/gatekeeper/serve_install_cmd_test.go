@@ -146,6 +146,38 @@ identity:
   session_ttl_seconds: 100
 `
 
+// legacyAttestationConfig names the three removed attestation keys next to a
+// configured block that must survive; migratedAttestationConfig is what the
+// migration leaves.
+const legacyAttestationConfig = `# a header comment
+identity:
+  key_path: /nonexistent/key.pem
+attestation:
+  configured:
+    type: env
+    source: EXAMPLE_IDENTITY
+  allow_os_user: true
+  sidecar:
+    dir: /var/example
+    file_prefix: p-
+    session_id_env: EXAMPLE_SESSION
+  sidecars:
+    - dir: /var/example
+      file_prefix: s-
+      session_id_env: EXAMPLE_SPAWN
+roles: {}
+`
+
+const migratedAttestationConfig = `# a header comment
+identity:
+  key_path: /nonexistent/key.pem
+attestation:
+  configured:
+    type: env
+    source: EXAMPLE_IDENTITY
+roles: {}
+`
+
 // treeSnapshot is every path under dir with its bytes, directories as "".
 func treeSnapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -452,6 +484,42 @@ func TestServeInstall(t *testing.T) {
 				}
 				if got := splitUnitArgs(`/a\sb "c d" 'e f'\ g`); fmt.Sprint(got) != "[/a b c d e f g]" {
 					t.Errorf("splitUnitArgs = %q", got)
+				}
+			},
+		},
+		{
+			name: "removed attestation keys are dropped, the rest is unchanged, the removal is reported and a second run writes nothing",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.write(t, d.cfgPath, legacyAttestationConfig, 0o640)
+			},
+			args: cfgArgs,
+			check: func(t *testing.T, d *installFixture, out string) {
+				if got := d.read(t, d.cfgPath); got != migratedAttestationConfig {
+					t.Errorf("config after the migration:\n%s\nwant:\n%s", got, migratedAttestationConfig)
+				}
+				if !strings.Contains(out, "migration remove-legacy-attestation-keys: not applied: attestation carries no removed key") ||
+					!strings.Contains(out, "config "+d.cfgPath+": up to date") || strings.Contains(out, "backup:") || fmt.Sprint(d.host.calls) != "[show]" {
+					t.Errorf("second run was not idempotent; calls %v:\n%s", d.host.calls, out)
+				}
+				if _, err := loadConfig(d.cfgPath, os.Stderr); err != nil {
+					t.Errorf("migrated config does not load: %v", err)
+				}
+			},
+			again: true,
+		},
+		{
+			name: "first run reports each removed attestation key",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.write(t, d.cfgPath, legacyAttestationConfig, 0o640)
+			},
+			args: cfgArgs,
+			check: func(t *testing.T, d *installFixture, out string) {
+				for _, want := range []string{"migration remove-legacy-attestation-keys: applied: removed attestation.sidecar, attestation.sidecars, attestation.allow_os_user", "config " + d.cfgPath + ": replaced"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("output lacks %q:\n%s", want, out)
+					}
 				}
 			},
 		},
