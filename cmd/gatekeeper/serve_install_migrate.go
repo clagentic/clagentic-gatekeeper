@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/clagentic/clagentic-gatekeeper/internal/config"
 	"github.com/clagentic/clagentic-gatekeeper/internal/identity"
 )
 
@@ -31,6 +32,41 @@ type configMigration struct {
 
 var configMigrations = []configMigration{
 	{"spawn-root-volatile", migrateSpawnRootVolatile},
+	{"remove-legacy-attestation-keys", migrateRemoveLegacyAttestationKeys},
+}
+
+// migrateRemoveLegacyAttestationKeys drops the attestation keys of the removed
+// sidecar and OS-user providers (config.RemovedAttestationKeys: sidecar,
+// sidecars, allow_os_user) from the document and names the ones it removed. A
+// config that still names one refuses at load, so this runs before the service
+// is restarted on the new build. Nothing else in the document changes, and a
+// document without them is left as it is, so a second run writes nothing.
+func migrateRemoveLegacyAttestationKeys(doc *yaml.Node, _ migrationFacts) (bool, string) {
+	root := doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+		root = root.Content[0]
+	}
+	attIdx := mapIndex(root, "attestation")
+	if attIdx < 0 {
+		return false, "attestation is not set"
+	}
+	att := root.Content[attIdx+1]
+	if att.Kind == yaml.AliasNode {
+		att = att.Alias
+	}
+	var removed []string
+	for _, key := range config.RemovedAttestationKeys() {
+		idx := mapIndex(att, key)
+		if idx < 0 {
+			continue
+		}
+		att.Content = append(att.Content[:idx], att.Content[idx+2:]...)
+		removed = append(removed, "attestation."+key)
+	}
+	if len(removed) == 0 {
+		return false, "attestation carries no removed key"
+	}
+	return true, fmt.Sprintf("removed %s (the sidecar and OS-user providers are gone; the mint chain is the assertion, then attestation.configured)", strings.Join(removed, ", "))
 }
 
 // systemdRuntimeRoot is where systemd creates RuntimeDirectory= entries for a
