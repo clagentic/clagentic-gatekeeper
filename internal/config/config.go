@@ -186,44 +186,20 @@ type TokenConfig struct {
 }
 
 // AttestationConfig selects and configures the attestation-provider chain
-// (internal/attestation) that resolves the ATTESTED invoking identity. All
-// layers are optional in config: an unconfigured layer is omitted from the
-// chain rather than assumed, and the built-in fallback (layer c) requires
-// no config at all — see internal/attestation for the resolution order and
-// rationale.
+// (internal/attestation) that resolves the ATTESTED invoking identity: the
+// assertion provider when configured, then the configured provider. Both are
+// optional in config: an unconfigured layer is omitted from the chain rather
+// than assumed, and a caller neither identifies is refused. The removed keys
+// sidecar, sidecars and allow_os_user are refused at load (see
+// removedAttestationKeysPresent).
 type AttestationConfig struct {
-	// Configured selects layer (a): a deployment's own identity source.
+	// Configured selects a deployment's own identity source.
 	Configured AttestationConfiguredConfig `yaml:"configured"`
-	// Sidecar configures a single layer (b) crew-sidecar adapter. Retained
-	// for back-compat with single-sidecar deployments; a deployment with
-	// exactly one sidecar namespace may use this block instead of Sidecars.
-	// If both Sidecar and Sidecars are set, Sidecar is tried first (see
-	// Resolve). Used only when fully configured and only when its file is
-	// present at resolve time — never assumed to exist.
-	Sidecar AttestationSidecarConfig `yaml:"sidecar"`
-	// Sidecars configures an ordered list of layer (b) crew-sidecar
-	// adapters, for deployments that resolve identity from more than one
-	// independent sidecar namespace (e.g. a per-session namespace for a
-	// lead process and a per-spawn namespace for its subagents). Resolved
-	// in list order; the first entry whose file is present wins.
-	Sidecars []AttestationSidecarConfig `yaml:"sidecars"`
 	// Assertion configures the Identity Assertion provider
 	// (docs/identity-contract.md). Nil means not configured: mint resolves
-	// identity exactly as before. Write `assertion: {}` to enable it with only
-	// the local serve issuer.
+	// identity from attestation.configured alone. Write `assertion: {}` to
+	// enable it with only the local serve issuer.
 	Assertion *AttestationAssertionConfig `yaml:"assertion,omitempty"`
-	// AllowOSUser is the deprecated opt-in that appends the built-in OS-user
-	// provider to the chain. Unset means false: the provider is not appended
-	// and a caller no other layer can identify is refused. True appends it and
-	// logs a warning each time it answers. Removal of the opt-in is tracked
-	// separately.
-	AllowOSUser *bool `yaml:"allow_os_user,omitempty"`
-}
-
-// OSUserAllowed reports whether the deprecated OS-user provider is appended to
-// the chain: false unless allow_os_user is explicitly true.
-func (a AttestationConfig) OSUserAllowed() bool {
-	return a.AllowOSUser != nil && *a.AllowOSUser
 }
 
 // AttestationAssertionConfig lists the issuers whose assertions mint trusts,
@@ -241,57 +217,11 @@ type AttestationAssertionIssuer struct {
 	JWKS string `yaml:"jwks,omitempty"`
 }
 
-// ResolveSidecars returns the effective ordered list of sidecar layer (b)
-// configs: the legacy single Sidecar block (when set) followed by the
-// Sidecars list. This is the one place the Sidecar/Sidecars back-compat
-// merge happens, so callers (cmd/gatekeeper) never need to know about the
-// legacy field.
-func (a AttestationConfig) ResolveSidecars() []AttestationSidecarConfig {
-	var out []AttestationSidecarConfig
-	if a.Sidecar.enabled() {
-		out = append(out, a.Sidecar)
-	}
-	out = append(out, a.Sidecars...)
-	return out
-}
-
-// validate rejects a deployment that configures BOTH the legacy singular
-// `sidecar:` block and the `sidecars:` list.
-//
-// ResolveSidecars' prepend ordering (legacy first, deliberately — see that
-// method and config_test.go's BackCompat test) is correct on its own and
-// stays unchanged. The hazard is what a caller does with the MERGED result:
-// cmd/gatekeeper passes ONLY the first entry of the resolved list into the
-// domain-scoped PerSpawn resolver (docs/SIDECAR-READ-CONTRACT.md section 2
-// mandates spawn-first: the first `sidecars:` entry is meant to be the
-// per-spawn namespace). If an operator's legacy `sidecar:` block actually
-// names a SESSION namespace while `sidecars[0]` names the per-spawn
-// namespace, the merge silently puts the session entry first, and it gets
-// installed as PerSpawn — DomainA2A then fail-closes correctly against the
-// WRONG namespace (a session identity accepted as if per-spawn), a
-// confused-deputy outcome. config.example.yaml already deprecates the
-// legacy block in favor of `sidecars:`, so rejecting the combination —
-// rather than silently accepting an ordering nothing enforces — is the
-// fail-closed choice consistent with the rest of this repo's posture, and
-// costs nothing for any deployment already following the documented
-// single-block-OR-list convention.
+// validate checks the configured provider's settings: the id sources apply to
+// type env only, and a file source must be absolute because a relative path
+// would resolve against whatever directory mint runs in and decide who the
+// caller is.
 func (a AttestationConfig) validate() error {
-	if a.Sidecar.enabled() && len(a.Sidecars) > 0 {
-		return fmt.Errorf("attestation: both the legacy `sidecar:` block and `sidecars:` are configured; " +
-			"use `sidecars:` alone (with the per-spawn namespace first, per docs/SIDECAR-READ-CONTRACT.md " +
-			"section 2) — mixing the two makes which namespace lands in the per-spawn resolver depend on " +
-			"merge order rather than explicit config")
-	}
-	// Both are looked up in the filesystem of whatever directory mint runs in
-	// unless absolute, and decide who the caller is.
-	if err := CheckAbsPath("attestation.sidecar.dir", a.Sidecar.Dir); err != nil {
-		return err
-	}
-	for i, sc := range a.Sidecars {
-		if err := CheckAbsPath(fmt.Sprintf("attestation.sidecars[%d].dir", i), sc.Dir); err != nil {
-			return err
-		}
-	}
 	if a.Configured.Type != "env" {
 		for _, k := range []struct{ key, val string }{
 			{"agent_id_source", a.Configured.AgentIDSource},
@@ -308,8 +238,8 @@ func (a AttestationConfig) validate() error {
 	return nil
 }
 
-// AttestationConfiguredConfig configures layer (a) of the attestation
-// chain. Type is "env" or "file"; empty disables this layer.
+// AttestationConfiguredConfig configures the configured provider of the
+// attestation chain. Type is "env" or "file"; empty disables this layer.
 type AttestationConfiguredConfig struct {
 	// Type selects the provider implementation: "env" | "file". Empty
 	// disables the configured provider.
@@ -322,35 +252,6 @@ type AttestationConfiguredConfig struct {
 	// unset or empty variable at mint time leaves that id absent.
 	AgentIDSource   string `yaml:"agent_id_source,omitempty"`
 	SessionIDSource string `yaml:"session_id_source,omitempty"`
-}
-
-// AttestationSidecarConfig configures layer (b) of the attestation chain,
-// the crew-sidecar adapter. All three fields are required together; a
-// partially configured sidecar is treated as disabled.
-type AttestationSidecarConfig struct {
-	// Dir is the directory the sidecar writes its identity file into.
-	Dir string `yaml:"dir"`
-	// FilePrefix is the filename prefix before the session ID.
-	FilePrefix string `yaml:"file_prefix"`
-	// SessionIDEnv names the environment variable holding the current
-	// session ID, used to build the sidecar filename.
-	SessionIDEnv string `yaml:"session_id_env"`
-	// IdentityField is OPTIONAL and PER-ENTRY (lr-f1bfe8). When unset, this
-	// entry preserves the original whole-file-as-subject behavior exactly.
-	// When set, the sidecar file for this entry is parsed as a structured
-	// (JSON or YAML) object and the named field is read as Identity.Subject;
-	// the remaining recognized attribution fields (parent_session_id,
-	// spawn_id, agent_type, spawned_at) are captured for audit onto the
-	// resolved Identity. See internal/attestation/structured_sidecar.go.
-	IdentityField string `yaml:"identity_field,omitempty"`
-}
-
-// enabled reports whether cfg has enough information to be a usable sidecar
-// entry. All three fields are required together; a partially configured
-// entry is treated as disabled rather than guessed at — mirrors
-// internal/attestation.SidecarConfig.enabled().
-func (cfg AttestationSidecarConfig) enabled() bool {
-	return cfg.Dir != "" && cfg.FilePrefix != "" && cfg.SessionIDEnv != ""
 }
 
 // A2AEntitlementConfig binds one attested A2A caller identity (the map key
@@ -531,6 +432,13 @@ func LoadBytes(name string, data []byte) (*Config, error) {
 
 	if cfg.SchemaVersion > SupportedSchemaVersion {
 		return nil, fmt.Errorf("config %s: config_schema_version %d is newer than the %d this build reads; upgrade gatekeeper or lower the value", path, cfg.SchemaVersion, SupportedSchemaVersion)
+	}
+	removedAttestation, err := removedAttestationKeysPresent(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if len(removedAttestation) > 0 {
+		return nil, removedAttestationKeysError(path, removedAttestation)
 	}
 	if err := cfg.Attestation.validate(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)

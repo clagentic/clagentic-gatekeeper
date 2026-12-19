@@ -210,29 +210,9 @@ func runMint(args []string) error {
 	}
 
 	// Attestation chain resolves the ATTESTED invoking identity for the
-	// mint-time entitlement check (tome #700, layer (2)->(3)). A bare install
-	// with no attestation config still gets a resolver; the built-in OS-user
-	// layer (c) is appended only under the deprecated allow_os_user opt-in,
-	// so a caller no layer identifies is refused rather than skipped.
-	//
-	// ResolveSidecars merges the legacy single `attestation.sidecar` block
-	// (back-compat) ahead of the `attestation.sidecars` list, so a
-	// deployment can carry more than one independent sidecar namespace
-	// (e.g. a per-session namespace for a lead process and a per-spawn
-	// namespace for its subagents) in a single resolver chain.
-	sidecarCfgs := cfg.Attestation.ResolveSidecars()
-	chainSidecars := make([]attestation.SidecarConfig, len(sidecarCfgs))
-	for i, sc := range sidecarCfgs {
-		chainSidecars[i] = attestation.SidecarConfig{
-			Dir:           sc.Dir,
-			FilePrefix:    sc.FilePrefix,
-			SessionIDEnv:  sc.SessionIDEnv,
-			IdentityField: sc.IdentityField,
-		}
-	}
-
-	// The assertion provider is tried before every other layer when configured
-	// and is nil otherwise, which leaves the chain exactly as it was.
+	// mint-time entitlement check (tome #700, layer (2)->(3)): the assertion
+	// provider when configured, then attestation.configured. A caller neither
+	// identifies is refused with ErrNoIdentity before any broker read.
 	assertionProvider, err := buildAssertionProvider(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "attestation: %v\n", err)
@@ -249,11 +229,6 @@ func runMint(args []string) error {
 	resolver, err := attestation.NewChain(attestation.ChainConfig{
 		Assertion:  assertionProvider,
 		Configured: configuredCfg,
-		Sidecars:   chainSidecars,
-		OmitOSUser: !cfg.Attestation.OSUserAllowed(),
-		OSUserWarn: func(id attestation.Identity) {
-			fmt.Fprintf(os.Stderr, "attestation: warning: identity %q was resolved by the deprecated OS-user provider; configure attestation.assertion or attestation.configured, then remove attestation.allow_os_user\n", id.Subject)
-		},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "attestation: %v\n", err)
@@ -261,67 +236,13 @@ func runMint(args []string) error {
 		os.Exit(2)
 	}
 
-	// Domain-aware MISS policy (lr-2a8653): the deployment's documented
-	// convention (docs/SIDECAR-READ-CONTRACT.md section 2,
-	// docs/SETUP.md#3-multiple-sidecar-namespaces-in-one-deployment) is
-	// spawn-first — the FIRST entry of attestation.sidecars is the
-	// per-spawn namespace, checked before any session namespace. That first
-	// entry is scoped into its own Resolver as DomainResolver.PerSpawn, so a
-	// per-spawn attestation MISS can be required to fail closed rather than
-	// falling through to a later (e.g. session) entry in chainSidecars,
-	// without reordering or duplicating the shared chain itself.
-	domainResolver := &attestation.DomainResolver{Chain: resolver}
-	if len(chainSidecars) > 0 {
-		perSpawnProvider, err := attestation.NewSidecarProvider(chainSidecars[0])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "attestation: build per-spawn resolver: %v\n", err)
-			recordRefusal(writeRecord, *roleName, nil)
-			os.Exit(2)
-		}
-		if perSpawnProvider != nil {
-			// A spawned subagent's assertion is delivered to it directly, so
-			// the assertion is tried first here too; then the configured
-			// provider, whose answer is used without reading the sidecar; an
-			// unset configured source falls to the per-spawn sidecar and a
-			// MISS there still refuses.
-			configuredProvider, err := attestation.NewConfiguredProvider(configuredCfg)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "attestation: build per-spawn resolver: %v\n", err)
-				recordRefusal(writeRecord, *roleName, nil)
-				os.Exit(2)
-			}
-			domainResolver.PerSpawn = attestation.NewPerSpawnResolver(assertionProvider, configuredProvider, perSpawnProvider)
-		}
-	}
-
-	// mintDomain names which MISS policy applies to THIS invocation
-	// (lr-2a8653): if the per-spawn namespace's own session-id env var is
-	// set in this process's environment, a per-spawn harness is active and
-	// this invocation is expected to have its own per-spawn sidecar file —
-	// so a MISS there must fail closed (DomainLocalSubagent) rather than
-	// silently resolving to whatever a lower-priority provider (e.g. the
-	// session sidecar) attests, which — inside a spawned subagent process —
-	// is the PARENT session's identity, not the subagent's own. When the
-	// per-spawn env var is unset, no per-spawn harness is active for this
-	// invocation (the common case for a lead/director session, which has no
-	// per-spawn sidecar of its own by design, lr-86779f) and DomainLocal
-	// preserves today's session-sidecar fallback behavior unchanged. This
-	// reads the same env var sidecarProvider.Resolve itself checks for its
-	// own MISS — no new config, no new CLI flag, no new source of truth.
-	mintDomain := attestation.DomainLocal
-	if len(chainSidecars) > 0 && chainSidecars[0].SessionIDEnv != "" {
-		if os.Getenv(chainSidecars[0].SessionIDEnv) != "" {
-			mintDomain = attestation.DomainLocalSubagent
-		}
-	}
-
 	svc := mint.Service{
-		APIBase:        cfg.GitHub.APIBase,
-		TTL:            time.Duration(cfg.Token.TTLMinutes) * time.Minute,
-		Roles:          registry,
-		Broker:         br,
-		Bindings:       bindings,
-		DomainResolver: domainResolver,
+		APIBase:             cfg.GitHub.APIBase,
+		TTL:                 time.Duration(cfg.Token.TTLMinutes) * time.Minute,
+		Roles:               registry,
+		Broker:              br,
+		Bindings:            bindings,
+		AttestationResolver: resolver,
 		// The audit line goes to stderr so stdout stays the token contract. It
 		// is emitted only for assertion and configured identities (see mint.Service.Audit).
 		Audit: func(ev mint.AuditEvent) {
@@ -352,7 +273,7 @@ func runMint(args []string) error {
 		slug = repoSlug(*repo, cfg.GitHub.Owner, bare)
 	}
 
-	res, err := svc.MintAttributed(context.Background(), mintDomain, *roleName, repos)
+	res, err := svc.MintAttributed(context.Background(), *roleName, repos)
 	if err != nil {
 		if slug != "" {
 			return fmt.Errorf("mint (repo %s): %w", slug, err)
@@ -436,45 +357,14 @@ func runMintA2A(args []string) error {
 		os.Exit(2)
 	}
 
-	// Attestation wiring mirrors runMint's (see that function's comments for
-	// the full resolution-order rationale), but mint-a2a ALWAYS resolves
-	// under attestation.DomainA2A — the A2A/remote-facing mint domain never
-	// falls through to the session sidecar on a per-spawn miss
-	// (docs/SETUP.md section 5, lr-2ca216), unlike the GitHub-domain
-	// command's per-invocation domain selection.
-	sidecarCfgs := cfg.Attestation.ResolveSidecars()
-	chainSidecars := make([]attestation.SidecarConfig, len(sidecarCfgs))
-	for i, sc := range sidecarCfgs {
-		chainSidecars[i] = attestation.SidecarConfig{
-			Dir:           sc.Dir,
-			FilePrefix:    sc.FilePrefix,
-			SessionIDEnv:  sc.SessionIDEnv,
-			IdentityField: sc.IdentityField,
-		}
-	}
-
-	resolver, err := attestation.NewChain(attestation.ChainConfig{
-		Configured: attestation.ConfiguredConfig{
-			Type:   attestation.ConfiguredType(cfg.Attestation.Configured.Type),
-			Source: cfg.Attestation.Configured.Source,
-		},
-		Sidecars: chainSidecars,
-	})
+	// A remote-facing mint accepts an Identity Assertion only: the provider is
+	// handed to the service as is, and an unset delivery, an unconfigured
+	// assertion section or an identity from another source refuses with
+	// attestation.ErrAssertionRequired (docs/SETUP.md, "mint-a2a").
+	assertionProvider, err := buildAssertionProvider(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "attestation: %v\n", err)
 		os.Exit(2)
-	}
-
-	domainResolver := &attestation.DomainResolver{Chain: resolver}
-	if len(chainSidecars) > 0 {
-		perSpawnProvider, err := attestation.NewSidecarProvider(chainSidecars[0])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "attestation: build per-spawn resolver: %v\n", err)
-			os.Exit(2)
-		}
-		if perSpawnProvider != nil {
-			domainResolver.PerSpawn = attestation.NewResolver(perSpawnProvider)
-		}
 	}
 
 	policy := a2apolicy.NewPolicyFromEntries(cfg.A2AMapping)
@@ -489,7 +379,7 @@ func runMintA2A(args []string) error {
 	assertionTTL := time.Duration(cfg.A2AProvider.AssertionTTLSeconds) * time.Second
 
 	svc := a2amint.Service{
-		DomainResolver:          domainResolver,
+		Resolver:                assertionProvider,
 		Policy:                  policy,
 		Broker:                  br,
 		AssertionPrivateKeyPath: cfg.A2AProvider.AssertionPrivateKeyPath,
@@ -500,8 +390,7 @@ func runMintA2A(args []string) error {
 		AuthRoleForRole:         authRoleForRole,
 		OIDCRoleForRole:         oidcRoleForRole,
 		// Audit: gatekeeper's own audit record of the mint decision
-		// (caller identity, resolved role, requested audience, parent
-		// session id) — printed to stderr so it never contaminates stdout
+		// (caller identity, resolved role, requested audience) — printed to stderr so it never contaminates stdout
 		// (the token/JSON output contract) and is still capturable by any
 		// log-collecting harness. OpenBao's own audit device remains the
 		// mint-of-record for the issuance leg itself.
@@ -521,8 +410,8 @@ func runMintA2A(args []string) error {
 		// gap: it is bounded (by maxRawBodyExcerpt transitively), just not to
 		// exactly 200 bytes at this exact call site.
 		Audit: func(ev a2amint.AuditEvent) {
-			fmt.Fprintf(os.Stderr, "a2a mint audit: identity=%q role=%q audience=%q parent_session_id=%q permitted=%v reason=%q\n",
-				ev.Identity, ev.Role, ev.Audience, ev.ParentSessionID, ev.Permitted, ev.Reason)
+			fmt.Fprintf(os.Stderr, "a2a mint audit: identity=%q role=%q audience=%q permitted=%v reason=%q\n",
+				ev.Identity, ev.Role, ev.Audience, ev.Permitted, ev.Reason)
 		},
 	}
 

@@ -43,20 +43,10 @@ func TestConfiguredIDSources(t *testing.T) {
 	}
 }
 
-func TestAssertionAbsentByDefaultAndOSUserOff(t *testing.T) {
+func TestAssertionAbsentByDefault(t *testing.T) {
 	cfg := loadYAML(t, "broker:\n  type: env\n")
 	if cfg.Attestation.Assertion != nil {
 		t.Error("assertion is configured without an attestation.assertion section")
-	}
-	if cfg.Attestation.OSUserAllowed() {
-		t.Error("the OS-user provider must be off when allow_os_user is unset")
-	}
-}
-
-func TestAllowOSUserTrueOptsIn(t *testing.T) {
-	cfg := loadYAML(t, "attestation:\n  allow_os_user: true\n")
-	if !cfg.Attestation.OSUserAllowed() {
-		t.Error("allow_os_user: true was not honoured")
 	}
 }
 
@@ -67,10 +57,9 @@ func TestAssertionEmptyMappingEnablesLocalOnly(t *testing.T) {
 	}
 }
 
-func TestAssertionIssuersAndAllowOSUserParse(t *testing.T) {
+func TestAssertionIssuersParse(t *testing.T) {
 	cfg := loadYAML(t, `
 attestation:
-  allow_os_user: false
   assertion:
     issuers:
       - iss: https://issuer.example
@@ -80,9 +69,6 @@ roles:
   merger:
     min_grade: workload
 `)
-	if cfg.Attestation.OSUserAllowed() {
-		t.Error("allow_os_user: false was not honoured")
-	}
 	is := cfg.Attestation.Assertion.Issuers
 	if len(is) != 2 || is[0].Iss != "https://issuer.example" || is[1].JWKS != "/etc/example/jwks.json" {
 		t.Errorf("issuers = %+v", is)

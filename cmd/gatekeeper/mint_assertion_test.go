@@ -79,7 +79,7 @@ func (f *assertionFixture) config(attestationBlock, builderExtra, mergerExtra st
 }
 
 func (f *assertionFixture) assertionBlock() string {
-	return "attestation:\n  allow_os_user: false\n  assertion:\n    issuers:\n      - iss: " + assertionTestIss + "\n        jwks: " + f.jwks + "\n"
+	return "attestation:\n  assertion:\n    issuers:\n      - iss: " + assertionTestIss + "\n        jwks: " + f.jwks + "\n"
 }
 
 // deliver writes a signed assertion into a fresh delivery directory and points
@@ -290,38 +290,77 @@ func TestRunMintAssertionConfiguredButNotDeliveredFallsToConfigured(t *testing.T
 	}
 }
 
-// The OS-user provider is off by default; only the deprecated opt-in
-// allow_os_user: true appends it, and it says so on stderr when it answers.
-func TestRunMintOSUserProviderOffByDefaultAndWarnsUnderOptIn(t *testing.T) {
+// With no assertion delivered and no configured source, mint refuses with no
+// identity before any broker read. It never answers with the OS user and never
+// reads a file a former sidecar left at a path it used to look in, even when
+// the role entitles both identities and a variable that used to select the
+// file is set.
+func TestRunMintNoIdentityRefusesNeverOSUserNorFormerSidecarFile(t *testing.T) {
 	f := newAssertionFixture(t)
 	os.Unsetenv("CLAGENTIC_IDENTITY_DIR")
 
-	// Entitle whoever the OS says is running, so only the provider differs.
-	who := currentOSUser(t)
-	entitled := "    entitled_identities:\n      - " + who + "\n"
+	const formerEnv, formerSubject = "GK_ASSERT_FORMER_SESSION", "former-sidecar-caller"
+	formerDir := t.TempDir()
+	t.Setenv(formerEnv, "s1")
+	if err := os.WriteFile(filepath.Join(formerDir, "id-s1"), []byte(formerSubject+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entitled := "    entitled_identities:\n      - " + currentOSUser(t) + "\n      - " + formerSubject + "\n"
 
 	for name, block := range map[string]string{
-		"unset": "",
-		"false": "attestation:\n  allow_os_user: false\n",
+		"nothing configured":      "",
+		"assertion not delivered": f.assertionBlock(),
 	} {
 		path := writeTempConfig(t, f.config(block, entitled, ""))
 		var err error
 		captureStderr(t, func() { err = runMint([]string{"--role", "builder", "--config", path}) })
-		if err == nil || !strings.Contains(err.Error(), "no identity available") {
-			t.Fatalf("allow_os_user %s: got %v, want no identity", name, err)
+		if err == nil || !strings.Contains(err.Error(), "resolve attested identity") || !strings.Contains(err.Error(), "no identity available") {
+			t.Fatalf("%s: got %v, want a refusal for no identity", name, err)
 		}
 	}
+}
 
-	on := writeTempConfig(t, f.config("attestation:\n  allow_os_user: true\n", entitled, ""))
-	var stdout string
-	stderr := captureStderr(t, func() {
-		stdout = captureStdout(t, func() {
-			if err := runMint([]string{"--role", "builder", "--config", on}); err != nil {
-				t.Fatalf("runMint with allow_os_user true: %v", err)
-			}
+// A configured env identity is the one used whether or not a variable a former
+// harness set to mark a subagent is present.
+func TestRunMintConfiguredIdentityIgnoresFormerSubagentVariable(t *testing.T) {
+	f := newAssertionFixture(t)
+	os.Unsetenv("CLAGENTIC_IDENTITY_DIR")
+	t.Setenv("GK_ASSERT_CONFIGURED_IDENTITY", "configured-caller")
+	att := "attestation:\n  configured:\n    type: env\n    source: GK_ASSERT_CONFIGURED_IDENTITY\n"
+	path := writeTempConfig(t, f.config(att, "    entitled_identities:\n      - configured-caller\n", ""))
+
+	for name, set := range map[string]bool{"variable unset": false, "variable set": true} {
+		if set {
+			t.Setenv("GK_ASSERT_FORMER_SUBAGENT_SESSION", "s1")
+		}
+		var stdout string
+		stderr := captureStderr(t, func() {
+			stdout = captureStdout(t, func() {
+				if err := runMint([]string{"--role", "builder", "--config", path, "--json"}); err != nil {
+					t.Fatalf("%s: runMint: %v", name, err)
+				}
+			})
 		})
-	})
-	if stdout != "ghs_assertion_test\n" || !strings.Contains(stderr, "deprecated OS-user provider") {
-		t.Errorf("stdout %q stderr %q", stdout, stderr)
+		if !strings.Contains(stdout, `"subject":"configured-caller"`) || !strings.Contains(stderr, `source="configured"`) {
+			t.Errorf("%s: stdout %q stderr %q, want the configured identity", name, stdout, stderr)
+		}
+	}
+}
+
+// A config that still names a removed attestation key refuses at the real mint
+// entry point, naming the key and the migration section, before any identity
+// is resolved.
+func TestRunMintRefusesRemovedAttestationKeys(t *testing.T) {
+	f := newAssertionFixture(t)
+	for name, block := range map[string]string{
+		"allow_os_user": "attestation:\n  allow_os_user: true\n",
+		"sidecar":       "attestation:\n  sidecar:\n    dir: /var/example\n    file_prefix: id-\n    session_id_env: GK_ASSERT_FORMER_SESSION\n",
+		"sidecars":      "attestation:\n  sidecars:\n    - dir: /var/example\n      file_prefix: id-\n      session_id_env: GK_ASSERT_FORMER_SESSION\n",
+	} {
+		path := writeTempConfig(t, f.config(block, "", ""))
+		err := runMint([]string{"--role", "builder", "--config", path})
+		if err == nil || !strings.Contains(err.Error(), "attestation."+name) || !strings.Contains(err.Error(), "Migrating off the sidecar and OS-user providers") {
+			t.Errorf("%s: got %v, want a refusal naming the key and the migration section", name, err)
+		}
 	}
 }
