@@ -27,8 +27,11 @@ const (
 	configUnset      = "(unset)"
 	configBackupTime = "20060102T150405Z"
 	// supportedConfigKeys is the allowlist, as the refusal and usage name it.
-	supportedConfigKeys = "attestation.configured.{type,source,agent_id_source,session_id_source}, roles.<role>.entitled_identities, roles.<role>.min_grade"
+	supportedConfigKeys = "attestation.configured.{type,source,agent_id_source,session_id_source}, roles.<role>.entitled_identities, roles.<role>.min_grade, mint_record_path"
 )
+
+// mintRecordKey is the top-level key that turns the mint record on.
+const mintRecordKey = "mint_record_path"
 
 // usageError is a command-line mistake, as distinct from a refusal of a value or
 // of the file. It exits 2 where a refusal exits 1.
@@ -38,7 +41,7 @@ func (e usageError) Error() string { return e.msg }
 
 func configUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  gatekeeper config set --config <path> [--check] KEY=VALUE...")
+	fmt.Fprintln(w, "  gatekeeper config set --config <path> [--check] [--if-unset] KEY=VALUE...")
 	fmt.Fprintln(w, "  gatekeeper config get --config <path> [--json] [KEY...]")
 	fmt.Fprintln(w, "keys: "+supportedConfigKeys)
 }
@@ -105,6 +108,9 @@ type configKey struct {
 }
 
 func parseConfigKey(name string) (configKey, error) {
+	if name == mintRecordKey {
+		return configKey{name: name, path: []string{mintRecordKey}}, nil
+	}
 	if field, ok := strings.CutPrefix(name, "attestation.configured."); ok {
 		switch field {
 		case "type", "source", "agent_id_source", "session_id_source":
@@ -278,6 +284,9 @@ func configValueOf(cfg *config.Config, k configKey) cfgValue {
 		}
 		return scalarValue(rc.MinGrade)
 	}
+	if k.name == mintRecordKey {
+		return scalarValue(cfg.MintRecordPath)
+	}
 	c := cfg.Attestation.Configured
 	switch k.path[2] {
 	case "type":
@@ -431,6 +440,7 @@ func openConfig(path string, forWrite bool) ([]byte, *yaml.Node, os.FileInfo, er
 func runConfigSet(args []string, stdout, stderr io.Writer) error {
 	fs, cfgPath := configFlags("set", stderr)
 	check := fs.Bool("check", false, "print what would change and write nothing")
+	ifUnset := fs.Bool("if-unset", false, "keep the value a key already has; set only the keys the file leaves unset")
 	if err := parseConfigFlags(fs, args, cfgPath); err != nil {
 		return err
 	}
@@ -475,6 +485,9 @@ func runConfigSet(args []string, stdout, stderr io.Writer) error {
 		old, err := readNodeValue(doc, r.key)
 		if err != nil {
 			return err
+		}
+		if *ifUnset && old.set {
+			want = old
 		}
 		assigns = append(assigns, configAssign{key: r.key, old: old, new: want})
 	}
@@ -696,7 +709,8 @@ func runConfigGet(args []string, stdout, stderr io.Writer) error {
 }
 
 // allConfigKeys is every readable key: the attestation.configured keys, then
-// both role keys for each role in the file, in role-name order.
+// both role keys for each role in the file, in role-name order, then
+// mint_record_path when the file sets it.
 func allConfigKeys(doc *yaml.Node) []configKey {
 	var keys []configKey
 	for _, f := range []string{"type", "source", "agent_id_source", "session_id_source"} {
@@ -714,6 +728,9 @@ func allConfigKeys(doc *yaml.Node) []configKey {
 		for _, f := range []string{"entitled_identities", "min_grade"} {
 			keys = append(keys, configKey{name: "roles." + r + "." + f, role: r, path: []string{"roles", r, f}, list: f == "entitled_identities"})
 		}
+	}
+	if k, _ := parseConfigKey(mintRecordKey); lookupNode(doc, k.path) != nil {
+		keys = append(keys, k)
 	}
 	return keys
 }

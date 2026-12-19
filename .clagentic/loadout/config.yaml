@@ -72,6 +72,19 @@ merge:
     - cmd: "/usr/local/bin/gatekeeper serve-install --binary /usr/local/bin/gatekeeper"
       description: "Install or update the serve systemd unit from the shipped template and migrate the gatekeeper config (for example, drop an identity.spawn_root inside the RuntimeDirectory so serve resolves its spawn root under StateDirectory). Prints each file's action and diff, the backup directory and the serve-revert command; runs one daemon-reload when a unit file changed and never restarts. A locally edited unit is left as is and gets a serve-install drop-in. Prints one line and exits 0 when systemctl is absent."
       on_failure: warn
+    # Turns the mint record on for this deployment's config when it is off. The
+    # step schema has no condition, so --if-unset carries it: a mint_record_path
+    # the config already has is kept, never replaced. The path is a file in the
+    # StateDirectory the serve unit uses, which serve-install above has just
+    # installed or updated. This is deployment config, not a shipped default, so
+    # it lives here and not in a serve-install migration row. Single command, no
+    # shell operators. It runs before serve-restart below although mint reads the
+    # config on every call and serve does not read this key. on_failure is warn:
+    # the install passed and a failed record setting must not report the merge
+    # as failed.
+    - cmd: "/usr/local/bin/gatekeeper config set --config /etc/clagentic/gatekeeper/config.yaml --if-unset mint_record_path=/var/lib/clagentic-gatekeeper/mint-records.jsonl"
+      description: "Set mint_record_path on the deployed config when it is unset, so every mint and mint-a2a appends one record line to a file under the serve unit's StateDirectory. This is this deployment's evidence window: after at least 24 hours of normal lane traffic, `gatekeeper mint-record summary --config /etc/clagentic/gatekeeper/config.yaml --since 24h` shows which attestation providers the live callers resolve through. A value already set is kept. Prints the key's old and new value and writes a backup beside the config when it changes."
+      on_failure: warn
     # Brings the running serve onto the build just installed. Single command, no
     # shell operators; --binary follows the install step's PREFIX and
     # --expect-commit takes the {merged_sha} placeholder. Unit and socket use the

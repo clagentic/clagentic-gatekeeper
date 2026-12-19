@@ -51,6 +51,8 @@ func main() {
 		}
 	case "config":
 		os.Exit(runConfig(os.Args[2:], os.Stdout, os.Stderr))
+	case "mint-record":
+		os.Exit(runMintRecord(os.Args[2:], time.Now, os.Stdout, os.Stderr))
 	case "hook":
 		os.Exit(runHook(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "hooks-install", "render-agent", "self-check", "serve-restart", "serve-install", "serve-revert":
@@ -90,8 +92,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  hook process --socket <path> [--definition <name>] [--origin <origin>]   (prints "+hookEnvName+"=<dir> for a launcher's child)")
 	fmt.Fprintln(os.Stderr, "  hooks-install --runtime claude-code --settings <path> --socket <path> [--mode warn|enforce] [--remove] [--dry-run]")
 	fmt.Fprintln(os.Stderr, "  render-agent --runtime claude-code [--definitions-dir <dir>] <definition>")
-	fmt.Fprintln(os.Stderr, "  config set --config <path> [--check] KEY=VALUE...   (set attestation.configured.{type,source,agent_id_source,session_id_source}, roles.<role>.entitled_identities=[a, b] or roles.<role>.min_grade; backs up, then writes atomically)")
+	fmt.Fprintln(os.Stderr, "  config set --config <path> [--check] [--if-unset] KEY=VALUE...   (set attestation.configured.{type,source,agent_id_source,session_id_source}, roles.<role>.entitled_identities=[a, b], roles.<role>.min_grade or mint_record_path; backs up, then writes atomically)")
 	fmt.Fprintln(os.Stderr, "  config get --config <path> [--json] [KEY...]   (read the same keys; no KEY lists them all)")
+	fmt.Fprintln(os.Stderr, "  mint-record summary (--config <path> | --file <path>) [--since <duration or RFC 3339>] [--json]   (read-only counts of the mint record by command, caller source, subject and outcome; exit 3 when there is no record to read)")
 	fmt.Fprintln(os.Stderr, "  version [--json]   (source commit, commit_source and dirty flag the binary was built from)")
 }
 
@@ -524,6 +527,8 @@ func runMintA2A(args []string) error {
 			fmt.Fprintf(os.Stderr, "a2a mint audit: identity=%q role=%q audience=%q parent_session_id=%q permitted=%v reason=%q\n",
 				ev.Identity, ev.Role, ev.Audience, ev.ParentSessionID, ev.Permitted, ev.Reason)
 		},
+		// Off unless mint_record_path is set, as for mint.
+		Record: recordWriter(cfg.MintRecordPath, os.Stderr),
 	}
 
 	token, err := svc.Mint(context.Background(), *audience)
