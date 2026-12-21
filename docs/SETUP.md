@@ -1384,6 +1384,7 @@ mint got: an entitlement refusal has the caller but no installation id.
 | `broker` | an App id, installation id, key or slug could not be read from the broker, or was unusable |
 | `entitlement` | the attestation or the role refused, before any GitHub call |
 | `config` | the request or the configuration cannot mint: unknown role, no App-slug binding, slug mismatch, a refused `--repo` |
+| `deadline` | the mint's time budget (`mint_deadline`) ran out; there is no status. Takes precedence over the category the interrupted step would have had |
 
 ### What is never recorded
 
@@ -1393,6 +1394,42 @@ the token and not recoverable from it; it lets you tell whether two records
 describe the same token. Treat the file as operational data anyway: it names
 callers, roles and installations. It covers `gatekeeper mint` and `gatekeeper
 mint-a2a`; `mint-a2a` also keeps its own audit line on stderr.
+
+## The mint deadline
+
+`gatekeeper mint` and `gatekeeper mint-a2a` run under a time budget. Every
+broker (OpenBao, Vault) and GitHub call is bound to it, and each uses an HTTP
+client whose timeout is the time left in the budget, so a stalled endpoint ends
+the mint instead of hanging it.
+
+```yaml
+mint_deadline: 12s        # optional; a Go duration
+mint_phase_timing: true   # optional; default off
+```
+
+`mint_deadline` defaults to `12s` when absent, chosen to sit below the 15 s a
+typical calling helper allows, so the stall is reported here with its phase
+before the caller gives up. Set it below your caller's own budget. Zero,
+negative or unparsable values (including a number with no unit, such as `12`)
+are refused at load with a message naming `mint_deadline`.
+
+When the budget runs out the mint exits non-zero and stderr names the phase
+that was running and the elapsed time:
+
+```
+mint: deadline of 12s exceeded in broker read kv/app-id after 12.001s (phase ran 11.4s): ...
+```
+
+The phases are `attestation`, `broker login`, `broker read <path>`, `GitHub
+token POST` and, for `mint-a2a`, `a2a jwt login` and `a2a oidc token read`. A
+refusal for the deadline is written to the [mint record](#the-mint-record) with
+`failure_category` `deadline`.
+
+With `mint_phase_timing: true` each finished phase also prints
+`gatekeeper timing: <phase> <duration>` to stderr. It is off by default so a
+normal mint's stdout, stderr and exit code are unchanged for callers that match
+on them; the deadline line above is printed regardless, because it only appears
+on a failure.
 
 ## Summary
 

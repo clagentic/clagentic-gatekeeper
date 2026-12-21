@@ -21,6 +21,8 @@ import (
 	"github.com/clagentic/clagentic-gatekeeper/internal/a2apolicy"
 	"github.com/clagentic/clagentic-gatekeeper/internal/attestation"
 	"github.com/clagentic/clagentic-gatekeeper/internal/broker"
+	"github.com/clagentic/clagentic-gatekeeper/internal/config"
+	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
 	"github.com/clagentic/clagentic-gatekeeper/internal/mint"
 	"github.com/clagentic/clagentic-gatekeeper/internal/roles"
 )
@@ -359,8 +361,11 @@ func runMint(args []string) error {
 		slug = repoSlug(*repo, cfg.GitHub.Owner, bare)
 	}
 
-	res, err := svc.MintAttributed(context.Background(), mintDomain, *roleName, repos)
+	ctx, cancel := mintContext(cfg)
+	defer cancel()
+	res, err := svc.MintAttributed(ctx, mintDomain, *roleName, repos)
 	if err != nil {
+		err = deadline.Annotate(ctx, err)
 		if slug != "" {
 			return fmt.Errorf("mint (repo %s): %w", slug, err)
 		}
@@ -539,9 +544,11 @@ func runMintA2A(args []string) error {
 		Record: recordWriter(cfg.MintRecordPath, os.Stderr),
 	}
 
-	token, err := svc.Mint(context.Background(), *audience)
+	ctx, cancel := mintContext(cfg)
+	defer cancel()
+	token, err := svc.Mint(ctx, *audience)
 	if err != nil {
-		return fmt.Errorf("mint-a2a: %w", err)
+		return fmt.Errorf("mint-a2a: %w", deadline.Annotate(ctx, err))
 	}
 
 	if *jsonOutput {
@@ -555,6 +562,17 @@ func runMintA2A(args []string) error {
 
 	fmt.Println(token.Value)
 	return nil
+}
+
+// mintContext bounds one mint by mint_deadline. Phase timing goes to stderr only
+// when mint_phase_timing is set, so the default stderr is unchanged.
+func mintContext(cfg *config.Config) (context.Context, context.CancelFunc) {
+	var timing io.Writer
+	if cfg.MintPhaseTiming {
+		timing = os.Stderr
+	}
+	ctx, _, cancel := deadline.Start(context.Background(), cfg.MintDeadlineDuration(), timing)
+	return ctx, cancel
 }
 
 // parseRepoName accepts a repository identifier in "owner/name" or bare "name"
