@@ -281,6 +281,24 @@ The private key is read server-side only, used to sign the App JWT, and never re
 go build ./cmd/gatekeeper
 ```
 
+## Running tests
+
+```bash
+# Every package.
+clagentic-loadout test run full
+
+# Only the packages containing the given files (.go and _test.go paths; other
+# paths select nothing). Each package runs once.
+clagentic-loadout test run files internal/deadline/deadline.go cmd/gatekeeper/main.go
+
+# Race detector over the whole module.
+clagentic-loadout test run tier race
+```
+
+The `files` form maps each path to its package through
+`internal/tools/gotestfiles`, a repo-internal tool that is not part of the
+shipped binary.
+
 Requires Go 1.22+. External dependencies are `gopkg.in/yaml.v3` (config) and
 `golang.org/x/sys` (handle-relative no-follow opens on every unix platform).
 
