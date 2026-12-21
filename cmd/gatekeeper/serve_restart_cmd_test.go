@@ -234,6 +234,12 @@ func TestServeRestart(t *testing.T) {
 			wantOut: []string{"spawn root: /srv/default/spawn (source: config (identity.spawn_root)); persistent"},
 		},
 		{
+			name:    "spawn root: serve with no --config reads the file its own environment names, ahead of its cwd and user path",
+			host:    running(&fakeRestartHost{}, sha, sha),
+			setup:   serveWithEnvConfig,
+			wantOut: []string{"spawn root: /srv/env/spawn (source: config (identity.spawn_root)); persistent"},
+		},
+		{
 			name:    "spawn root: a relative --config with an unreadable cwd is a line, not a failure",
 			host:    running(&fakeRestartHost{}, sha, sha),
 			setup:   procFiles("PATH=/bin\x00", "", "--config", "gk.yaml"),
@@ -300,6 +306,30 @@ func TestServeRestart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// serveWithEnvConfig scripts a serve whose cmdline names no --config but whose
+// environment sets CLAGENTIC_GATEKEEPER_CONFIG; its cwd and user config
+// directory hold other files that must lose.
+func serveWithEnvConfig(t *testing.T, f *fakeRestartHost) {
+	write := func(path, root string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("identity:\n  key_path: /nonexistent/key.pem\n  spawn_root: "+root+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	envFile := filepath.Join(t.TempDir(), "env.yaml")
+	write(envFile, "/srv/env/spawn")
+	write(filepath.Join(dir, "config.yaml"), "/srv/cwd/spawn")
+	write(filepath.Join(home, ".config", filepath.FromSlash(configRelPath)), "/srv/user/spawn")
+	f.proc = map[string]string{
+		"42/cmdline": "/usr/local/bin/gatekeeper\x00serve\x00",
+		"42/environ": "HOME=" + home + "\x00" + configEnvVar + "=" + envFile + "\x00",
+		"42/cwd":     dir,
 	}
 }
 

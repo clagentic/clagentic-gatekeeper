@@ -217,6 +217,8 @@ plain, documented CLI output shape any tool can read, or ignore.
 
 Copy `config.example.yaml` to `config.yaml` and fill in your values. All deployment-specific values — org name, broker endpoint, broker secret paths, role→app bindings — live there. No hardcoded org names, hostnames, paths, or identities exist in the code.
 
+`mint`, `mint-a2a` and `serve` find the file when `--config` is absent: `CLAGENTIC_GATEKEEPER_CONFIG`, else `./config.yaml` (deprecated; one stderr line says so), else `~/.config/clagentic/gatekeeper/config.yaml`, else `/etc/clagentic/gatekeeper/config.yaml`. An explicit `--config` always wins. See [`docs/SETUP.md`](docs/SETUP.md#config-file-location) for the details and the migration note.
+
 ```yaml
 github:
   owner: your-org-name

@@ -133,7 +133,7 @@ func runMint(args []string) error {
 	fs := flag.NewFlagSet("mint", flag.ContinueOnError)
 	roleName := fs.String("role", "", "role to mint (required)")
 	repo := fs.String("repo", "", "repository to scope the token to (owner/name); omit for all installed repos")
-	cfgPath := fs.String("config", "config.yaml", "path to config.yaml")
+	cfgFlag := fs.String("config", "", configFlagUsage)
 	jsonOutput := fs.Bool("json", false, "emit {token, expires_at, app_slug} JSON instead of the bare token string; app_slug is the broker-verified value, empty when the role has no App-slug binding configured; identity {subject, source, grade, agent_id, session_id} is added when attestation.assertion or attestation.configured is configured")
 
 	if err := fs.Parse(args); err != nil {
@@ -143,7 +143,11 @@ func runMint(args []string) error {
 		return fmt.Errorf("--role is required")
 	}
 
-	cfg, err := loadConfig(*cfgPath, os.Stderr)
+	cfgPath, err := resolveConfigPath(*cfgFlag, os.Stderr)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg, err := loadConfig(cfgPath, os.Stderr)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -151,7 +155,7 @@ func runMint(args []string) error {
 	// An identity-only config (issuer-only deployment) has no roles section.
 	// Say so before building anything that could reach a broker or GitHub.
 	if len(cfg.Roles) == 0 {
-		return fmt.Errorf("mint: minting is not configured: config %s has no roles section (github, broker and roles are needed to mint; an identity-only config serves assertions only)", *cfgPath)
+		return fmt.Errorf("mint: minting is not configured: config %s has no roles section (github, broker and roles are needed to mint; an identity-only config serves assertions only)", cfgPath)
 	}
 
 	// Off unless mint_record_path is set; see docs/SETUP.md, "The mint record".
@@ -410,7 +414,7 @@ type a2aMintResult struct {
 func runMintA2A(args []string) error {
 	fs := flag.NewFlagSet("mint-a2a", flag.ContinueOnError)
 	audience := fs.String("audience", "", "peer audience/scope to request a mint for (required)")
-	cfgPath := fs.String("config", "config.yaml", "path to config.yaml")
+	cfgFlag := fs.String("config", "", configFlagUsage)
 	jsonOutput := fs.Bool("json", false, "emit {token, expires_at, subject} JSON instead of the bare token string")
 
 	if err := fs.Parse(args); err != nil {
@@ -420,7 +424,11 @@ func runMintA2A(args []string) error {
 		return fmt.Errorf("--audience is required")
 	}
 
-	cfg, err := loadConfig(*cfgPath, os.Stderr)
+	cfgPath, err := resolveConfigPath(*cfgFlag, os.Stderr)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg, err := loadConfig(cfgPath, os.Stderr)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
