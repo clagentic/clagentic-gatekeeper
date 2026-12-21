@@ -20,6 +20,9 @@ import (
 // full tier, whose per-package limit the default 10m would undercut.
 var goTestArgs = []string{"test", "-timeout", "30m", "-json"}
 
+// noPackageEvent is the one event written when no path selects a package.
+const noPackageEvent = `{"Action":"start","Package":"(no go package selected)"}`
+
 // packagePatterns maps repo-relative paths to a sorted, deduplicated list of
 // ./<dir> package patterns. Paths that are not .go files are skipped.
 func packagePatterns(paths []string) []string {
@@ -46,7 +49,10 @@ func packagePatterns(paths []string) []string {
 func main() {
 	pkgs := packagePatterns(os.Args[1:])
 	if len(pkgs) == 0 {
-		// No Go package selected: an empty event stream, a successful exit.
+		// No Go package selected: loadout rejects a stream with no event as an
+		// unrunnable run, so write one package-level start event, which is not
+		// a test case, and exit successfully.
+		fmt.Println(noPackageEvent)
 		return
 	}
 	cmd := exec.Command("go", append(append([]string{}, goTestArgs...), pkgs...)...)
