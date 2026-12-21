@@ -34,6 +34,7 @@ import (
 	"github.com/clagentic/clagentic-gatekeeper/internal/a2atoken"
 	"github.com/clagentic/clagentic-gatekeeper/internal/attestation"
 	"github.com/clagentic/clagentic-gatekeeper/internal/broker"
+	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
 	"github.com/clagentic/clagentic-gatekeeper/internal/mintrecord"
 )
 
@@ -182,6 +183,15 @@ func issueCategory(err error) string {
 	return mintrecord.CategoryBroker
 }
 
+// categoryOr is the deadline category when the mint's budget ran out, else
+// fallback.
+func categoryOr(ctx context.Context, err error, fallback string) string {
+	if deadline.Expired(ctx, err) {
+		return mintrecord.CategoryDeadline
+	}
+	return fallback
+}
+
 // auditReason derives the Reason field for a failed-issuance AuditEvent from
 // err.
 //
@@ -235,9 +245,11 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 		return a2atoken.Token{}, err
 	}
 
+	endPhase := deadline.Begin(ctx, "attestation")
 	identity, err := s.DomainResolver.Resolve(ctx, attestation.DomainA2A)
+	endPhase()
 	if err != nil {
-		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: fmt.Sprintf("resolve attested identity: %v", err)}, nil, mintrecord.CategoryEntitlement)
+		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: fmt.Sprintf("resolve attested identity: %v", err)}, nil, categoryOr(ctx, err, mintrecord.CategoryEntitlement))
 		return a2atoken.Token{}, fmt.Errorf("a2amint: resolve attested identity: %w", err)
 	}
 
@@ -284,7 +296,7 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 		// Do not wrap with the value — only the path context, never key
 		// material.
 		wrapped := fmt.Errorf("a2amint: read assertion private key: %w", err)
-		refuse(role, wrapped.Error(), mintrecord.CategoryBroker)
+		refuse(role, wrapped.Error(), categoryOr(ctx, err, mintrecord.CategoryBroker))
 		return a2atoken.Token{}, wrapped
 	}
 
@@ -304,7 +316,7 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 		OIDCRole:               oidcRole,
 	})
 	if err != nil {
-		refuse(role, auditReason(err), issueCategory(err))
+		refuse(role, auditReason(err), categoryOr(ctx, err, issueCategory(err)))
 		return a2atoken.Token{}, fmt.Errorf("a2amint: %w", err)
 	}
 

@@ -48,6 +48,9 @@ const (
 	CategoryEntitlement = "entitlement"
 	// CategoryConfig: the request or the deployment configuration cannot mint.
 	CategoryConfig = "config"
+	// CategoryDeadline: the mint's time budget (mint_deadline) ran out before it
+	// finished; there is no status.
+	CategoryDeadline = "deadline"
 )
 
 // fingerprintHexLen is how many hex characters of the digest a fingerprint

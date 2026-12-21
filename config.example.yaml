@@ -50,6 +50,14 @@ token:
 # See docs/SETUP.md, "The mint record".
 # mint_record_path: /absolute/path/to/mint-records.jsonl
 
+# Time budget of one `gatekeeper mint` or `mint-a2a`, a Go duration. Absent
+# means 12s. Zero, negative or unparsable is refused at load. Keep it below the
+# budget of whatever calls gatekeeper. See docs/SETUP.md, "The mint deadline".
+# mint_deadline: 12s
+
+# Print one line per finished phase to stderr. Off by default.
+# mint_phase_timing: true
+
 # Attestation-provider chain: resolves the ATTESTED invoking identity, in
 # order (0) identity assertion (when configured) -> (a) configured -> (b)
 # sidecar(s) -> (c) OS-user fallback (deprecated; appended only when

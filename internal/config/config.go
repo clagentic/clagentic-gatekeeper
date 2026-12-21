@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -15,6 +16,11 @@ import (
 const (
 	defaultAPIBase    = "https://api.github.com"
 	defaultTTLMinutes = 60
+
+	// DefaultMintDeadline is the mint time budget when mint_deadline is unset:
+	// below the 15 s a typical calling helper allows, so a stall is reported
+	// here with its phase before the caller gives up.
+	DefaultMintDeadline = 12 * time.Second
 
 	// SupportedSchemaVersion is the newest config_schema_version this build reads.
 	SupportedSchemaVersion = 2
@@ -60,6 +66,20 @@ type Config struct {
 	// without it. It must be absolute: a relative path would resolve against
 	// whatever directory mint was started in.
 	MintRecordPath string `yaml:"mint_record_path,omitempty"`
+
+	// MintDeadline is the OPTIONAL time budget of one `gatekeeper mint` or
+	// `mint-a2a`, a Go duration such as "12s". Absent means DefaultMintDeadline.
+	// Zero, negative or unparsable is refused at load. Keep it below the budget
+	// of whatever calls gatekeeper, so a stall ends here with the phase named
+	// rather than in the caller with nothing.
+	MintDeadline string `yaml:"mint_deadline,omitempty"`
+
+	// MintPhaseTiming, when true, makes mint and mint-a2a print one line per
+	// finished phase to stderr. Off by default so stderr is unchanged.
+	MintPhaseTiming bool `yaml:"mint_phase_timing,omitempty"`
+
+	// mintDeadline is MintDeadline parsed, or the default; set by Load.
+	mintDeadline time.Duration
 
 	// identityPresent records that the decoder produced an identity section,
 	// which is what makes it configured; no field inside it can stand in for
@@ -538,6 +558,9 @@ func LoadBytes(name string, data []byte) (*Config, error) {
 	if err := CheckAbsPath("mint_record_path", cfg.MintRecordPath); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
+	if cfg.mintDeadline, err = parseMintDeadline(cfg.MintDeadline); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
 	// Presence and the removed-key scan both read what the decoder produced, so
 	// an identity section supplied through a merge key or an anchor is seen.
 	var probe struct {
@@ -565,6 +588,25 @@ func LoadBytes(name string, data []byte) (*Config, error) {
 
 	applyDefaults(&cfg)
 	return &cfg, nil
+}
+
+// MintDeadlineDuration is the time budget of one mint: mint_deadline, or
+// DefaultMintDeadline when the key is absent.
+func (c *Config) MintDeadlineDuration() time.Duration { return c.mintDeadline }
+
+// parseMintDeadline validates mint_deadline; an empty value is the default.
+func parseMintDeadline(s string) (time.Duration, error) {
+	if s == "" {
+		return DefaultMintDeadline, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("mint_deadline %q is not a duration such as \"12s\": %v", s, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("mint_deadline %q must be greater than zero", s)
+	}
+	return d, nil
 }
 
 // applyDefaults fills in zero-value fields with their documented defaults.

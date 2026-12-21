@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
 )
 
 // Token is a minted installation access token and its expiry.
@@ -240,7 +242,9 @@ func exchangeToken(ctx context.Context, apiBase string, installationID int64, jw
 		path = u.Path
 	}
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	endPhase := deadline.Begin(ctx, "GitHub token POST")
+	defer endPhase()
+	resp, err := deadline.Client(ctx).Do(httpReq)
 	if err != nil {
 		// url.Error repeats the full URL; the path is what the caller needs.
 		var ue *neturl.Error
