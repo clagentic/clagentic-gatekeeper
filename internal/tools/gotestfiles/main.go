@@ -23,6 +23,22 @@ var goTestArgs = []string{"test", "-timeout", "30m", "-json"}
 // noPackageEvent is the one event written when no path selects a package.
 const noPackageEvent = `{"Action":"start","Package":"(no go package selected)"}`
 
+// enclosingPackageDir cuts dir at its first testdata element: the go tool
+// ignores testdata directories, so a file under one belongs to the package
+// that holds the testdata directory, and ./x/testdata is not a package pattern.
+func enclosingPackageDir(dir string) string {
+	elems := strings.Split(dir, "/")
+	for i, e := range elems {
+		if e == "testdata" {
+			if i == 0 {
+				return "."
+			}
+			return strings.Join(elems[:i], "/")
+		}
+	}
+	return dir
+}
+
 // packagePatterns maps repo-relative paths to a sorted, deduplicated list of
 // ./<dir> package patterns. Paths that are not .go files are skipped.
 func packagePatterns(paths []string) []string {
@@ -32,7 +48,7 @@ func packagePatterns(paths []string) []string {
 		if !strings.HasSuffix(p, ".go") {
 			continue
 		}
-		dir := path.Dir(path.Clean(strings.ReplaceAll(p, "\\", "/")))
+		dir := enclosingPackageDir(path.Dir(path.Clean(strings.ReplaceAll(p, "\\", "/"))))
 		pattern := "./" + dir
 		if dir == "." {
 			pattern = "."

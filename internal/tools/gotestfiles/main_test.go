@@ -20,6 +20,7 @@ func TestPackagePatterns(t *testing.T) {
 		{"two packages sorted", []string{"internal/deadline/deadline.go", "cmd/gatekeeper/main.go"}, []string{"./cmd/gatekeeper", "./internal/deadline"}},
 		{"mixed", []string{"README.md", "cmd/gatekeeper/main.go"}, []string{"./cmd/gatekeeper"}},
 		{"leading dot slash", []string{"./cmd/gatekeeper/main.go"}, []string{"./cmd/gatekeeper"}},
+		{"testdata maps to the enclosing package", []string{"internal/x/testdata/a.go", "internal/x/testdata/sub/b.go", "testdata/c.go"}, []string{".", "./internal/x"}},
 		{"no paths", nil, nil},
 	}
 	for _, tc := range tests {
