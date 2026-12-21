@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
 )
 
 // openbaobroker satisfies Broker by reading secrets from an OpenBao server.
@@ -70,7 +72,9 @@ func (b *openbaobroker) clientToken(ctx context.Context) (string, error) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 
-		resp, err := http.DefaultClient.Do(req)
+		endPhase := deadline.Begin(ctx, "broker login")
+		defer endPhase()
+		resp, err := deadline.Client(ctx).Do(req)
 		if err != nil {
 			return "", fmt.Errorf("openbao broker: approle login request: %w", err)
 		}
@@ -117,7 +121,9 @@ func (b *openbaobroker) Get(ctx context.Context, path string) (string, error) {
 	}
 	req.Header.Set("X-Vault-Token", tok)
 
-	resp, err := http.DefaultClient.Do(req)
+	endPhase := deadline.Begin(ctx, "broker read "+path)
+	defer endPhase()
+	resp, err := deadline.Client(ctx).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("openbao broker: get request for path %q: %w", path, err)
 	}

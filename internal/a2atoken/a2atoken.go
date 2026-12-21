@@ -41,6 +41,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
 )
 
 // maxRawBodyExcerpt bounds how much of an HTTP response body is ever echoed
@@ -309,7 +311,9 @@ func exchangeAssertion(ctx context.Context, endpoint, mount, role, assertion str
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	endPhase := deadline.Begin(ctx, "a2a jwt login")
+	defer endPhase()
+	resp, err := deadline.Client(ctx).Do(httpReq)
 	if err != nil {
 		return "", fmt.Errorf("login request: %w", err)
 	}
@@ -367,7 +371,9 @@ func readOIDCToken(ctx context.Context, endpoint, role, clientToken, wantSubject
 	}
 	httpReq.Header.Set("X-Vault-Token", clientToken)
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	endPhase := deadline.Begin(ctx, "a2a oidc token read")
+	defer endPhase()
+	resp, err := deadline.Client(ctx).Do(httpReq)
 	if err != nil {
 		return Token{}, fmt.Errorf("oidc token request: %w", err)
 	}

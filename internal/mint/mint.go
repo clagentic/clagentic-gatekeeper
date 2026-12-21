@@ -33,6 +33,7 @@ import (
 
 	"github.com/clagentic/clagentic-gatekeeper/internal/attestation"
 	"github.com/clagentic/clagentic-gatekeeper/internal/broker"
+	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
 	"github.com/clagentic/clagentic-gatekeeper/internal/githubapp"
 	"github.com/clagentic/clagentic-gatekeeper/internal/mintrecord"
 	"github.com/clagentic/clagentic-gatekeeper/internal/roles"
@@ -287,7 +288,12 @@ func (s *Service) mintForDomain(ctx context.Context, domain attestation.Domain, 
 	var tr trace
 	token, err := s.mintCore(ctx, domain, roleName, repos, resolved, &tr)
 	if s.Record != nil {
-		s.Record(s.buildRecord(roleName, repos, &tr, token, err))
+		rec := s.buildRecord(roleName, repos, &tr, token, err)
+		if err != nil && deadline.Expired(ctx, err) {
+			// The budget ran out; whatever status the error carried is not the cause.
+			rec.FailureCategory, rec.Status, rec.RequestID = mintrecord.CategoryDeadline, 0, ""
+		}
+		s.Record(rec)
 	}
 	return token, err
 }
@@ -323,7 +329,9 @@ func (s *Service) mintCore(ctx context.Context, domain attestation.Domain, roleN
 		}
 		domainResolver = &attestation.DomainResolver{Chain: s.AttestationResolver}
 	}
+	endPhase := deadline.Begin(ctx, "attestation")
 	identity, err := domainResolver.Resolve(ctx, domain)
+	endPhase()
 	if err != nil {
 		return githubapp.Token{}, categorize(mintrecord.CategoryEntitlement, fmt.Errorf("mint role %q: resolve attested identity: %w", roleName, err))
 	}

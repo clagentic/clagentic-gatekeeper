@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
 )
 
 // vaultbroker satisfies Broker by reading secrets from a HashiCorp Vault server.
@@ -72,7 +74,9 @@ func (b *vaultbroker) clientToken(ctx context.Context) (string, error) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 
-		resp, err := http.DefaultClient.Do(req)
+		endPhase := deadline.Begin(ctx, "broker login")
+		defer endPhase()
+		resp, err := deadline.Client(ctx).Do(req)
 		if err != nil {
 			return "", fmt.Errorf("vault broker: approle login request: %w", err)
 		}
@@ -119,7 +123,9 @@ func (b *vaultbroker) Get(ctx context.Context, path string) (string, error) {
 	}
 	req.Header.Set("X-Vault-Token", tok)
 
-	resp, err := http.DefaultClient.Do(req)
+	endPhase := deadline.Begin(ctx, "broker read "+path)
+	defer endPhase()
+	resp, err := deadline.Client(ctx).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("vault broker: get request for path %q: %w", path, err)
 	}
