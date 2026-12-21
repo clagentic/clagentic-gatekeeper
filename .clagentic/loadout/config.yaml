@@ -82,8 +82,8 @@ merge:
     # config on every call and serve does not read this key. on_failure is warn:
     # the install passed and a failed record setting must not report the merge
     # as failed.
-    - cmd: "/usr/local/bin/gatekeeper config set --config /etc/clagentic/gatekeeper/config.yaml --if-unset mint_record_path=/var/lib/clagentic-gatekeeper/mint-records.jsonl"
-      description: "Set mint_record_path on the deployed config when it is unset, so every mint and mint-a2a appends one record line to a file under the serve unit's StateDirectory. This is this deployment's evidence window: after at least 24 hours of normal lane traffic, `gatekeeper mint-record summary --config /etc/clagentic/gatekeeper/config.yaml --since 24h` shows which attestation providers the live callers resolve through. A value already set is kept. Prints the key's old and new value and writes a backup beside the config when it changes."
+    - cmd: "/usr/local/bin/gatekeeper config set --config /root/.config/clagentic/gatekeeper/config.yaml --if-unset mint_record_path=/var/lib/clagentic-gatekeeper/mint-records.jsonl"
+      description: "Set mint_record_path on the deployed config (/root/.config/clagentic/gatekeeper/config.yaml, the file lane mints load through the token helper's --config) when it is unset, so every mint and mint-a2a appends one record line to a file under the serve unit's StateDirectory. This is this deployment's evidence window: after at least 24 hours of normal lane traffic, `gatekeeper mint-record summary --config /root/.config/clagentic/gatekeeper/config.yaml --since 24h` shows which attestation providers the live callers resolve through. A value already set is kept. Prints the key's old and new value and writes a backup beside the config when it changes."
       on_failure: warn
     # Brings the running serve onto the build just installed. Single command, no
     # shell operators; --binary follows the install step's PREFIX and
@@ -105,8 +105,8 @@ merge:
     # Last step: the evidence check for the sidecar and OS-user provider removal.
     # Read-only. Single command, no shell operators. on_failure is warn: it
     # reports a window, it does not gate the merge.
-    - cmd: "/usr/local/bin/gatekeeper mint-record summary --config /etc/clagentic/gatekeeper/config.yaml --since 1h"
-      description: "The PR 80 evidence check: summarise the last hour of the mint record by command, caller source, subject and outcome. At merge it is expected to read exit 3 (the record was just turned on and no file exists yet) or zero mints. run_post_merge re-runs it within the hour after the first lane mint following install, and at least one mint line must show."
+    - cmd: "/usr/local/bin/gatekeeper mint-record summary --config /root/.config/clagentic/gatekeeper/config.yaml --since 1h"
+      description: "The PR 80 evidence check, read from /root/.config/clagentic/gatekeeper/config.yaml (the file lane mints load through the token helper's --config): summarise the last hour of the mint record by command, caller source, subject and outcome. At merge it is expected to read exit 3 (the record was just turned on and no file exists yet) or zero mints. run_post_merge re-runs it within the hour after the first lane mint following install, and at least one mint line must show."
       on_failure: warn
 
 # roles (lr-9c7f47): this repo declares its OWN role -> verb-set taxonomy
