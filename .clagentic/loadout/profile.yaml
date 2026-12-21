@@ -17,6 +17,10 @@ test:
   cache_env: [GOCACHE]
   # -timeout 30m: the default 10m per-package limit is below the cross-platform build check's runtime.
   full: [go, test, -timeout, 30m, -json, ./...]
+  # `test run files <paths>` appends the paths to this argv. The mapper turns them into their
+  # packages' ./<dir> patterns (go test on bare .go files would compile only those files) and
+  # runs go test -json over them; it selects nothing, and exits 0, when no path is a .go file.
+  files: [go, run, ./internal/tools/gotestfiles]
   tiers:
     # Race detector over the whole module; run with `test run tier race`.
     race: [go, test, -timeout, 30m, -race, -json, ./...]
