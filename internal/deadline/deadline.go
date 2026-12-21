@@ -33,8 +33,8 @@ type Tracker struct {
 	// the innermost one when phases nest.
 	stalled        string
 	stalledElapsed time.Duration
-	// current is the phase in flight, so a budget that runs out between two
-	// Begin and end calls of one phase is still named.
+	// current is the innermost phase in flight, so a budget that runs out
+	// between the Begin and end calls of a phase is still named.
 	current      string
 	currentBegun time.Time
 }
@@ -43,8 +43,13 @@ type Tracker struct {
 // receives one line per finished phase; nil writes nothing. Call the returned
 // cancel when the mint is over.
 func Start(parent context.Context, budget time.Duration, timing io.Writer) (context.Context, *Tracker, context.CancelFunc) {
-	t := &Tracker{budget: budget, timing: timing, begun: time.Now()}
+	t := &Tracker{timing: timing, begun: time.Now()}
 	ctx, cancel := context.WithTimeout(parent, budget)
+	// The deadline in force is the earlier of budget and the parent's own, so
+	// that is what a message must report; the clock reads either side of
+	// WithTimeout differ by microseconds, hence the rounding.
+	dl, _ := ctx.Deadline()
+	t.budget = dl.Sub(t.begun).Round(10 * time.Millisecond)
 	return context.WithValue(ctx, ctxKey{}, t), t, cancel
 }
 
@@ -58,6 +63,7 @@ func Begin(ctx context.Context, name string) func() {
 	}
 	started := time.Now()
 	t.mu.Lock()
+	outer, outerBegun := t.current, t.currentBegun
 	t.current, t.currentBegun = name, started
 	t.mu.Unlock()
 	return func() {
@@ -66,7 +72,9 @@ func Begin(ctx context.Context, name string) func() {
 		if t.stalled == "" && expired(ctx) {
 			t.stalled, t.stalledElapsed = name, took
 		}
-		t.current = ""
+		// Back to the enclosing phase, so it is still named if the budget runs
+		// out after this inner one ends.
+		t.current, t.currentBegun = outer, outerBegun
 		t.mu.Unlock()
 		if t.timing != nil {
 			fmt.Fprintf(t.timing, "gatekeeper timing: %s %s\n", name, took.Round(time.Millisecond))
