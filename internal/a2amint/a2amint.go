@@ -1,6 +1,7 @@
 // Package a2amint orchestrates the A2A (agent-to-agent, remote-facing) mint
 // path: resolve the attested caller identity from an Identity Assertion only
-// -> check role/audience entitlement (internal/a2apolicy) -> on permit, broker
+// -> check role/audience entitlement (internal/a2apolicy) and the assertion's
+// role ceiling -> on permit, broker
 // issuance via internal/a2atoken's B3 exchange (gatekeeper-signed assertion ->
 // OpenBao JWT-auth login -> identity/oidc/token/<role> read). It has no I/O of
 // its own beyond its injected dependencies, mirroring internal/mint's shape
@@ -18,7 +19,8 @@
 // restatement of the wire token.
 //
 // Fail-closed by construction: a caller that delivered no Identity Assertion,
-// or an identity not entitled to the requested audience, refuses BEFORE any
+// an identity not entitled to the requested audience, or an assertion whose
+// roles do not list the mapped A2A role, refuses BEFORE any
 // broker read and BEFORE any OpenBao issuance call — no token material is ever
 // returned, and the refusal is audited exactly like a permit.
 package a2amint
@@ -27,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/clagentic/clagentic-gatekeeper/internal/a2apolicy"
@@ -246,7 +249,9 @@ func (s *Service) resolveAssertion(ctx context.Context) (attestation.Identity, e
 //     or any other attestation error refuses immediately.
 //  2. Entitlement: a *a2apolicy.DeniedError (identity absent from the
 //     mapping, or its role does not cover audience) refuses immediately.
-//  3. Config completeness: a requested role with no configured AuthRole/
+//  3. Role ceiling: the role the policy resolved is not in the assertion's
+//     roles list, so it is never granted (docs/identity-contract.md section 7).
+//  4. Config completeness: a requested role with no configured AuthRole/
 //     OIDCRole mapping refuses immediately — an incomplete config is a
 //     refusal, never a silent fallback to some other role's mapping.
 //
@@ -283,6 +288,12 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 	if err != nil {
 		refuse("", err.Error(), mintrecord.CategoryEntitlement)
 		return a2atoken.Token{}, fmt.Errorf("a2amint: %w", err)
+	}
+
+	if !slices.Contains(identity.Roles, role) {
+		err := fmt.Errorf("a2amint: the assertion for %q does not carry the A2A caller role %q in its roles", identity.Subject, role)
+		refuse(role, err.Error(), mintrecord.CategoryEntitlement)
+		return a2atoken.Token{}, err
 	}
 
 	authRole, ok := s.AuthRoleForRole[role]

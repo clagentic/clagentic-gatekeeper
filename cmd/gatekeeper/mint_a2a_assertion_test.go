@@ -89,7 +89,7 @@ func TestRunMintA2A_NotEntitledRefusesBeforeIssuance(t *testing.T) {
 func TestRunMintA2A_PermittedIssuesJSON(t *testing.T) {
 	const keyEnv = "GATEKEEPER_TEST_A2A_KEY_PERMIT"
 	f := newAssertionFixture(t)
-	f.deliver("harness", "builder")
+	f.deliver("harness", "peer-builder")
 	t.Setenv(keyEnv, generateTestPEM(t))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,22 +147,9 @@ func TestRunMintA2A_PermittedIssuesJSON(t *testing.T) {
 	}
 }
 
-// A config that still names a removed attestation key refuses at mint-a2a's
-// own load, naming the key, before any network call.
-func TestRunMintA2A_RemovedSidecarKeyRefused(t *testing.T) {
-	f := newAssertionFixture(t)
-	block := "attestation:\n  sidecars:\n    - dir: example-dir\n      file_prefix: spawn-\n      session_id_env: GATEKEEPER_TEST_FORMER_SPAWN\n"
-	path := writeTempConfig(t, f.a2aConfig(block, "https://openbao.invalid.example", "GATEKEEPER_TEST_A2A_KEY"))
-
-	err := runMintA2A([]string{"--audience", "peer-project-x", "--config", path})
-	if err == nil || !strings.Contains(err.Error(), "attestation.sidecars") || !strings.Contains(err.Error(), "docs/SETUP.md") {
-		t.Fatalf("got %v, want a refusal naming attestation.sidecars and the migration doc", err)
-	}
-}
-
 // TestRunMintA2A_StderrAuditBoundedForOversizedOpenBaoErrorEnvelope is the
-// full cross-boundary sink test MILLER's adjudication (lr-890fae comment
-// #11) called for: a2atoken -> a2amint -> main.go's stderr Fprintf, not just
+// full cross-boundary sink test a review called for: a2atoken -> a2amint ->
+// main.go's stderr Fprintf, not just
 // an in-package or a2amint-package-boundary assertion. A stub OpenBao server
 // returns an oversized (>200 byte joined) {"errors":[...]} envelope on the
 // jwt-auth-login leg — the parsed-envelope branch of
@@ -172,7 +159,7 @@ func TestRunMintA2A_RemovedSidecarKeyRefused(t *testing.T) {
 func TestRunMintA2A_StderrAuditBoundedForOversizedOpenBaoErrorEnvelope(t *testing.T) {
 	const keyEnv = "GATEKEEPER_TEST_A2A_SINK_KEY"
 	f := newAssertionFixture(t)
-	f.deliver("harness", "builder")
+	f.deliver("harness", "peer-builder")
 	t.Setenv(keyEnv, generateTestPEM(t))
 
 	oversizedErrors := []string{

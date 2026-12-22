@@ -35,13 +35,13 @@ type Identity struct {
 	// resolved it, not by this package.
 	Subject string
 	// Source names the provider that resolved Subject ("assertion" or
-	// "configured"), for audit/debugging. It is not itself part of the trust
-	// decision.
+	// "configured"). It is part of the trust decision: mint selects its
+	// entitlement gate by it, and mint-a2a refuses any source but the assertion.
 	Source string
 
 	// Roles, Grade and Issuer are set by the assertion provider
-	// (SourceAssertion). Roles is the assertion's role ceiling: mint grants a
-	// role only if it is listed. Grade is "workload" or "harness". Issuer is
+	// (SourceAssertion). Roles is the assertion's role ceiling: mint and
+	// mint-a2a grant a role only if it is listed. Grade is "workload" or "harness". Issuer is
 	// the verified iss. The configured provider sets Grade to "harness" only.
 	// Every other provider leaves all three empty.
 	Roles  []string

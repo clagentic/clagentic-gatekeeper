@@ -60,9 +60,10 @@ func (decliningProvider) Resolve(context.Context) (attestation.Identity, error) 
 	return attestation.Identity{}, attestation.ErrNoIdentity
 }
 
-// assertionResolver resolves to subject as an Identity Assertion would.
+// assertionResolver resolves to subject as an Identity Assertion would, its
+// roles list carrying the A2A role the fixture policy maps.
 func assertionResolver(subject string) attestation.Provider {
-	return fixedIdentityProvider{identity: attestation.Identity{Subject: subject, Source: attestation.SourceAssertion}}
+	return fixedIdentityProvider{identity: attestation.Identity{Subject: subject, Source: attestation.SourceAssertion, Roles: []string{fixtureRole}}}
 }
 
 func fixturePolicy() *a2apolicy.Policy {
@@ -246,6 +247,56 @@ func TestMintRefusedNotEntitled(t *testing.T) {
 	}
 }
 
+// The assertion's roles list is a ceiling: the A2A role the policy resolves is
+// granted only when listed. A refusal happens before the broker read and names
+// the subject and the role.
+func TestMintAssertionRoleCeiling(t *testing.T) {
+	cases := []struct {
+		name      string
+		roles     []string
+		permitted bool
+	}{
+		{"role absent", []string{"builder"}, false},
+		{"roles empty", nil, false},
+		{"role present", []string{"builder", fixtureRole}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := baseService(t)
+			svc.Resolver = fixedIdentityProvider{identity: attestation.Identity{Subject: fixtureIdentity, Source: attestation.SourceAssertion, Roles: c.roles}}
+
+			brokerReads, issues := 0, 0
+			svc.Broker = &fakeBrokerFunc{fn: func(context.Context, string) (string, error) {
+				brokerReads++
+				return "fake-assertion-key-pem", nil
+			}}
+			svc.IssueFunc = func(context.Context, a2atoken.IssueRequest) (a2atoken.Token, error) {
+				issues++
+				return a2atoken.Token{Value: "openbao-issued-jwt"}, nil
+			}
+			var events []a2amint.AuditEvent
+			svc.Audit = func(ev a2amint.AuditEvent) { events = append(events, ev) }
+
+			_, err := svc.Mint(context.Background(), fixtureAudience)
+			if len(events) != 1 || events[0].Permitted != c.permitted || events[0].Role != fixtureRole {
+				t.Fatalf("audit events = %+v, want one with permitted=%t and role %q", events, c.permitted, fixtureRole)
+			}
+			if c.permitted {
+				if err != nil || brokerReads != 1 || issues != 1 {
+					t.Fatalf("err=%v brokerReads=%d issues=%d, want an issued token", err, brokerReads, issues)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), fixtureIdentity) || !strings.Contains(err.Error(), fixtureRole) {
+				t.Fatalf("got %v, want a refusal naming the subject and the role", err)
+			}
+			if brokerReads != 0 || issues != 0 {
+				t.Errorf("brokerReads=%d issues=%d, want neither", brokerReads, issues)
+			}
+		})
+	}
+}
+
 // TestMintRefusedMissingRoleMapping covers a config-completeness refusal: a
 // resolved A2A role with no configured AuthRole/OIDCRole mapping refuses
 // closed rather than silently falling back to some other role's mapping.
@@ -290,7 +341,7 @@ func TestMintRefusedIssuanceError(t *testing.T) {
 }
 
 // TestMintAuditRedactsTransportErrorBody is the cross-boundary regression
-// test for the MILLER-adjudicated F1 finding (lr-890fae comment #8): the
+// test for a review finding: the
 // per-package invariants around key material were already covered (neither
 // a2atoken nor a2amint ever puts key content in an error), but nothing
 // traced an OpenBao HTTP response BODY across the a2atoken -> a2amint
@@ -359,8 +410,8 @@ func TestMintAuditRedactsTransportErrorBody(t *testing.T) {
 }
 
 // TestMintAuditRedactsOversizedOpenBaoErrorEnvelope is the cross-boundary
-// regression test for the F1-class-completeness gap MILLER's adjudication
-// (lr-890fae comment #11) identified: TestMintAuditRedactsTransportErrorBody
+// regression test for a class-completeness gap a review found:
+// TestMintAuditRedactsTransportErrorBody
 // above only ever drove a NON-OpenBao-shaped (raw-fallback) body across this
 // boundary. This test drives a body that DOES match OpenBao's documented
 // {"errors":[...]} envelope shape but whose joined error strings exceed
