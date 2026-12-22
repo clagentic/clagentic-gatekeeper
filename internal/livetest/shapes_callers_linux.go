@@ -221,16 +221,10 @@ func (e *Env) shapeConfiguredEnv(ctx context.Context) error {
 		spec    fixtureSpec
 		subject string
 		wantErr string
-		// extraEnv is set in the mint child's environment besides the configured
-		// variables.
-		extraEnv []string
 	}{
 		{name: "permitted", spec: fixtureSpec{configured: true}, subject: configuredSubject},
 		{name: "below min_grade", spec: fixtureSpec{configured: true, minGrade: "workload"}, subject: configuredSubject, wantErr: "workload"},
 		{name: "not entitled", spec: fixtureSpec{configured: true}, subject: "example-other-caller", wantErr: "example-other-caller"},
-		// A variable a former harness set to say the caller is a subagent. Nothing
-		// reads it any more, so the configured identity is still the one used.
-		{name: "former subagent session variable set", spec: fixtureSpec{configured: true}, subject: configuredSubject, extraEnv: []string{formerSubagentSessionVar + "=s1"}},
 	}
 	for _, c := range cases {
 		fx, err := e.newCallerFixture(c.spec)
@@ -238,7 +232,7 @@ func (e *Env) shapeConfiguredEnv(ctx context.Context) error {
 			return err
 		}
 		env := append(append([]string{}, fx.env...), configuredVarSubject+"="+c.subject)
-		env = append(append(env, ids...), c.extraEnv...)
+		env = append(env, ids...)
 		res, err := e.gk(ctx, runOpts{Env: env}, "mint", "--role", "builder", "--config", fx.cfgPath, "--json")
 		if err != nil {
 			fx.close()

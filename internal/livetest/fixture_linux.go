@@ -29,10 +29,6 @@ const (
 	stubRoleID      = "example-role-id"
 	stubSecretID    = "example-secret-id"
 	stubClientToken = "example-client-token"
-
-	// formerSubagentSessionVar is a variable an earlier harness set to mark a
-	// subagent. A shape sets it to show nothing reads it any more.
-	formerSubagentSessionVar = "LIVETEST_FORMER_SUBAGENT_SESSION"
 )
 
 // mintRoles are the roles every fixture binds, so one config serves every caller.

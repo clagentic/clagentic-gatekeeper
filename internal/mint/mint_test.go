@@ -35,11 +35,13 @@ func (fixedIdentityProvider) Resolve(_ context.Context) (attestation.Identity, e
 // fakeBroker implements broker.Broker for tests. It returns values from a
 // map or a fixed error when err is non-nil.
 type fakeBroker struct {
-	vals map[string]string
-	err  error
+	vals  map[string]string
+	err   error
+	reads int
 }
 
 func (f *fakeBroker) Get(_ context.Context, path string) (string, error) {
+	f.reads++
 	if f.err != nil {
 		return "", f.err
 	}
@@ -674,6 +676,9 @@ func TestMint_NoIdentityResolvedRefusesBeforeBrokerRead(t *testing.T) {
 	}
 	if mintCalled {
 		t.Error("MintFunc was called although no identity resolved")
+	}
+	if broker.reads != 0 {
+		t.Errorf("broker read %d times before an identity resolved, want 0", broker.reads)
 	}
 }
 

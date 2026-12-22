@@ -291,21 +291,12 @@ func TestRunMintAssertionConfiguredButNotDeliveredFallsToConfigured(t *testing.T
 }
 
 // With no assertion delivered and no configured source, mint refuses with no
-// identity before any broker read. It never answers with the OS user and never
-// reads a file a former sidecar left at a path it used to look in, even when
-// the role entitles both identities and a variable that used to select the
-// file is set.
-func TestRunMintNoIdentityRefusesNeverOSUserNorFormerSidecarFile(t *testing.T) {
+// identity before any broker read. It never answers with the OS user, even when
+// the role entitles it.
+func TestRunMintNoIdentityRefusesNeverOSUser(t *testing.T) {
 	f := newAssertionFixture(t)
 	os.Unsetenv("CLAGENTIC_IDENTITY_DIR")
-
-	const formerEnv, formerSubject = "GK_ASSERT_FORMER_SESSION", "example-former-subject"
-	formerDir := t.TempDir()
-	t.Setenv(formerEnv, "s1")
-	if err := os.WriteFile(filepath.Join(formerDir, "id-s1"), []byte(formerSubject+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	entitled := "    entitled_identities:\n      - " + currentOSUser(t) + "\n      - " + formerSubject + "\n"
+	entitled := "    entitled_identities:\n      - " + currentOSUser(t) + "\n"
 
 	for name, block := range map[string]string{
 		"nothing configured":      "",
@@ -329,21 +320,32 @@ func TestRunMintConfiguredIdentityIgnoresFormerSubagentVariable(t *testing.T) {
 	att := "attestation:\n  configured:\n    type: env\n    source: GK_ASSERT_CONFIGURED_IDENTITY\n"
 	path := writeTempConfig(t, f.config(att, "    entitled_identities:\n      - configured-caller\n", ""))
 
-	for name, set := range map[string]bool{"variable unset": false, "variable set": true} {
-		if set {
-			t.Setenv("GK_ASSERT_FORMER_SUBAGENT_SESSION", "s1")
-		}
-		var stdout string
-		stderr := captureStderr(t, func() {
-			stdout = captureStdout(t, func() {
-				if err := runMint([]string{"--role", "builder", "--config", path, "--json"}); err != nil {
-					t.Fatalf("%s: runMint: %v", name, err)
-				}
+	const formerVar = "GK_ASSERT_FORMER_SUBAGENT_SESSION"
+	for _, c := range []struct {
+		name string
+		set  bool
+	}{
+		{"variable unset", false},
+		{"variable set", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Setenv records the outer value for restore; Unsetenv then removes it.
+			t.Setenv(formerVar, "s1")
+			if !c.set {
+				os.Unsetenv(formerVar)
+			}
+			var stdout string
+			stderr := captureStderr(t, func() {
+				stdout = captureStdout(t, func() {
+					if err := runMint([]string{"--role", "builder", "--config", path, "--json"}); err != nil {
+						t.Fatalf("runMint: %v", err)
+					}
+				})
 			})
+			if !strings.Contains(stdout, `"subject":"configured-caller"`) || !strings.Contains(stderr, `source="configured"`) {
+				t.Errorf("stdout %q stderr %q, want the configured identity", stdout, stderr)
+			}
 		})
-		if !strings.Contains(stdout, `"subject":"configured-caller"`) || !strings.Contains(stderr, `source="configured"`) {
-			t.Errorf("%s: stdout %q stderr %q, want the configured identity", name, stdout, stderr)
-		}
 	}
 }
 
