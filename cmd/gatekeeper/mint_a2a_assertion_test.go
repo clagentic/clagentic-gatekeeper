@@ -27,7 +27,7 @@ func quoteAllJSONStrings(ss []string) string {
 
 // a2aSubject is the actor the fixture's delivered assertion names: mint-a2a
 // resolves its caller from the assertion alone.
-const a2aSubject = "agent:example-builder"
+const a2aSubject = "agent:example-subject"
 
 // a2aConfig is a config for mint-a2a: the assertion provider trusting the
 // fixture's issuer, an a2a_mapping entry for the delivered subject, and a
@@ -151,7 +151,7 @@ func TestRunMintA2A_PermittedIssuesJSON(t *testing.T) {
 // own load, naming the key, before any network call.
 func TestRunMintA2A_RemovedSidecarKeyRefused(t *testing.T) {
 	f := newAssertionFixture(t)
-	block := "attestation:\n  sidecars:\n    - dir: /var/example\n      file_prefix: spawn-\n      session_id_env: GATEKEEPER_TEST_FORMER_SPAWN\n"
+	block := "attestation:\n  sidecars:\n    - dir: example-dir\n      file_prefix: spawn-\n      session_id_env: GATEKEEPER_TEST_FORMER_SPAWN\n"
 	path := writeTempConfig(t, f.a2aConfig(block, "https://openbao.invalid.example", "GATEKEEPER_TEST_A2A_KEY"))
 
 	err := runMintA2A([]string{"--audience", "peer-project-x", "--config", path})

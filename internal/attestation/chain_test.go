@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/clagentic/clagentic-gatekeeper/internal/attestation"
@@ -17,10 +18,22 @@ import (
 func TestNewChain_Resolution(t *testing.T) {
 	const configuredVar = "ATTESTATION_TEST_CHAIN_CONFIGURED"
 
-	// A file at a path a former sidecar adapter read must never be consulted.
-	formerSidecarDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(formerSidecarDir, "sidecar-session-1"), []byte("from-sidecar"), 0o600); err != nil {
-		t.Fatalf("setup: write former sidecar file: %v", err)
+	// plantFormerSidecar writes a real file where the former shipped example's
+	// spawn entry read one: <temp dir>/spawn-<value of its id variable>.
+	plantFormerSidecar := func(t *testing.T) {
+		f, err := os.CreateTemp("", "spawn-*")
+		if err != nil {
+			t.Fatalf("setup: create former sidecar file: %v", err)
+		}
+		t.Cleanup(func() { os.Remove(f.Name()) })
+		_, err = f.WriteString("from-former-file\n")
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			t.Fatalf("setup: write former sidecar file: %v", err)
+		}
+		t.Setenv("MY_HARNESS_SPAWN_ID", strings.TrimPrefix(filepath.Base(f.Name()), "spawn-"))
 	}
 
 	cases := []struct {
@@ -51,7 +64,7 @@ func TestNewChain_Resolution(t *testing.T) {
 		{
 			name: "a file at a former sidecar path is not read",
 			setup: func(t *testing.T) {
-				t.Setenv("ATTESTATION_TEST_CHAIN_SESSION", "session-1")
+				plantFormerSidecar(t)
 				os.Unsetenv(configuredVar)
 			},
 			cfg:     attestation.ChainConfig{Configured: attestation.ConfiguredConfig{Type: attestation.ConfiguredEnv, Source: configuredVar}},

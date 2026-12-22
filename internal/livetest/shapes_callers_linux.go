@@ -304,7 +304,7 @@ func (e *Env) runtimeMintShapes() []shape {
 	var out []shape
 	for _, background := range []bool{false, true} {
 		kind := map[bool]string{false: "foreground", true: "background"}[background]
-		name := runtimePrefix + "claude-code/" + kind + "-subagent-mint/" + configName(true)
+		name := runtimePrefix + "cli/" + kind + "-subagent-mint/" + configName(true)
 		out = append(out, shape{name: name, run: e.runtimeMintShape(name, background)})
 	}
 	return out

@@ -95,7 +95,7 @@ func (f *assertionFixture) deliver(grade string, roleNames ...string) {
 	}
 	now := time.Now().Unix()
 	claims := map[string]any{
-		"iss": assertionTestIss, "sub": "human:example-user", "act": map[string]any{"sub": "agent:example-builder"},
+		"iss": assertionTestIss, "sub": "human:example-user", "act": map[string]any{"sub": a2aSubject},
 		"roles": roleNames, "grade": grade, "rt": map[string]any{"id": "example-runtime", "version": "1.0.0"},
 		"sid": "sess-1", "origin": "agent", "dir": dir,
 		"iat": now - 60, "exp": now + 3600, "jti": "jti-1", "cia": 1,
@@ -156,10 +156,10 @@ func TestRunMintAssertionBuilderMintsAndAuditsSubjectAndGrade(t *testing.T) {
 	if got.Token != "ghs_assertion_test" || got.AppSlug != "slug-builder" {
 		t.Errorf("token/app_slug = %q/%q", got.Token, got.AppSlug)
 	}
-	if got.Identity.Subject != "agent:example-builder" || got.Identity.Source != "assertion" || got.Identity.Grade != "harness" {
+	if got.Identity.Subject != a2aSubject || got.Identity.Source != "assertion" || got.Identity.Grade != "harness" {
 		t.Errorf("identity = %+v", got.Identity)
 	}
-	if !strings.Contains(stderr, "mint audit:") || !strings.Contains(stderr, `subject="agent:example-builder"`) || !strings.Contains(stderr, `grade="harness"`) {
+	if !strings.Contains(stderr, "mint audit:") || !strings.Contains(stderr, `subject="`+a2aSubject+`"`) || !strings.Contains(stderr, `grade="harness"`) {
 		t.Errorf("audit line missing subject and grade: %q", stderr)
 	}
 }
@@ -299,7 +299,7 @@ func TestRunMintNoIdentityRefusesNeverOSUserNorFormerSidecarFile(t *testing.T) {
 	f := newAssertionFixture(t)
 	os.Unsetenv("CLAGENTIC_IDENTITY_DIR")
 
-	const formerEnv, formerSubject = "GK_ASSERT_FORMER_SESSION", "former-sidecar-caller"
+	const formerEnv, formerSubject = "GK_ASSERT_FORMER_SESSION", "example-former-subject"
 	formerDir := t.TempDir()
 	t.Setenv(formerEnv, "s1")
 	if err := os.WriteFile(filepath.Join(formerDir, "id-s1"), []byte(formerSubject+"\n"), 0o600); err != nil {
@@ -354,8 +354,8 @@ func TestRunMintRefusesRemovedAttestationKeys(t *testing.T) {
 	f := newAssertionFixture(t)
 	for name, block := range map[string]string{
 		"allow_os_user": "attestation:\n  allow_os_user: true\n",
-		"sidecar":       "attestation:\n  sidecar:\n    dir: /var/example\n    file_prefix: id-\n    session_id_env: GK_ASSERT_FORMER_SESSION\n",
-		"sidecars":      "attestation:\n  sidecars:\n    - dir: /var/example\n      file_prefix: id-\n      session_id_env: GK_ASSERT_FORMER_SESSION\n",
+		"sidecar":       "attestation:\n  sidecar:\n    dir: example-dir\n    file_prefix: id-\n    session_id_env: GK_ASSERT_FORMER_SESSION\n",
+		"sidecars":      "attestation:\n  sidecars:\n    - dir: example-dir\n      file_prefix: id-\n      session_id_env: GK_ASSERT_FORMER_SESSION\n",
 	} {
 		path := writeTempConfig(t, f.config(block, "", ""))
 		err := runMint([]string{"--role", "builder", "--config", path})

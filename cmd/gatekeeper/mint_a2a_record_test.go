@@ -1,3 +1,5 @@
+//go:build unix
+
 package main
 
 import (
@@ -16,13 +18,11 @@ import (
 // mint_record_path; no token value reaches the file, and the summary counts the
 // lines under mint-a2a.
 func TestRunMintA2A_RecordsEveryDecision(t *testing.T) {
-	const spawnEnv = "GATEKEEPER_TEST_A2A_RECORD_SPAWN"
 	const keyEnv = "GATEKEEPER_TEST_A2A_RECORD_KEY"
 	const issued = "openbao-issued-record-token"
-	spawnDir := t.TempDir()
-	t.Setenv(spawnEnv, "spawn-record-1")
+	f := newAssertionFixture(t)
+	f.deliver("harness", "builder")
 	t.Setenv(keyEnv, generateTestPEM(t))
-	writeSpawnSidecarFile(t, spawnDir, "spawn-record-1", "peer-agent-alpha")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -37,33 +37,7 @@ func TestRunMintA2A_RecordsEveryDecision(t *testing.T) {
 	defer srv.Close()
 
 	sink := filepath.Join(t.TempDir(), "mints.jsonl")
-	cfg := writeTempConfig(t, `
-mint_record_path: `+sink+`
-github:
-  owner: testorg
-broker:
-  type: env
-roles: {}
-attestation:
-  sidecars:
-    - dir: `+spawnDir+`
-      file_prefix: spawn-
-      session_id_env: `+spawnEnv+`
-a2a_mapping:
-  peer-agent-alpha:
-    role: peer-builder
-    audiences:
-      - peer-project-x
-a2a_provider:
-  endpoint: `+srv.URL+`
-  assertion_private_key_path: `+keyEnv+`
-  issuer: gatekeeper-test-issuer
-  auth_mount: a2a-jwt
-  roles:
-    peer-builder:
-      auth_role: a2a-role
-      oidc_role: a2a-oidc-role
-`)
+	cfg := writeTempConfig(t, "mint_record_path: "+sink+"\n"+f.a2aConfig(f.assertionBlock(), srv.URL, keyEnv))
 
 	var permitErr, refuseErr error
 	captureStdout(t, func() {
@@ -89,8 +63,8 @@ a2a_provider:
 		t.Fatalf("want 2 records, got %d: %q", len(lines), file)
 	}
 	for i, wants := range [][]string{
-		{`"command":"mint-a2a"`, `"audience":"peer-project-x"`, `"subject":"peer-agent-alpha"`, `"outcome":"ok"`},
-		{`"command":"mint-a2a"`, `"audience":"not-an-audience"`, `"subject":"peer-agent-alpha"`, `"outcome":"error"`, `"failure_category":"entitlement"`},
+		{`"command":"mint-a2a"`, `"audience":"peer-project-x"`, `"subject":"` + a2aSubject + `"`, `"outcome":"ok"`},
+		{`"command":"mint-a2a"`, `"audience":"not-an-audience"`, `"subject":"` + a2aSubject + `"`, `"outcome":"error"`, `"failure_category":"entitlement"`},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(lines[i], want) {
@@ -120,32 +94,11 @@ a2a_provider:
 // A record file that cannot be written leaves the mint-a2a result alone and
 // names the failure on stderr.
 func TestRunMintA2A_UnwritableRecordDoesNotChangeTheResult(t *testing.T) {
-	const spawnEnv = "GATEKEEPER_TEST_A2A_RECORD_BAD_SPAWN"
-	spawnDir := t.TempDir()
-	t.Setenv(spawnEnv, "spawn-record-bad")
-	writeSpawnSidecarFile(t, spawnDir, "spawn-record-bad", "unmapped-caller")
+	f := newAssertionFixture(t)
+	f.deliver("harness", "builder")
 	bad := filepath.Join(t.TempDir(), "no-such-dir", "mints.jsonl")
-	body := `
-github:
-  owner: testorg
-broker:
-  type: env
-roles: {}
-attestation:
-  sidecars:
-    - dir: ` + spawnDir + `
-      file_prefix: spawn-
-      session_id_env: ` + spawnEnv + `
-a2a_provider:
-  endpoint: https://openbao.invalid.example
-  assertion_private_key_path: GATEKEEPER_TEST_A2A_KEY_UNSET
-  issuer: gatekeeper-test-issuer
-  auth_mount: a2a-jwt
-  roles:
-    peer-builder:
-      auth_role: a2a-role
-      oidc_role: a2a-oidc-role
-`
+	// The delivered subject is mapped to no audience, so both runs refuse.
+	body := strings.Replace(f.a2aConfig(f.assertionBlock(), "https://openbao.invalid.example", "GATEKEEPER_TEST_A2A_KEY_UNSET"), a2aSubject, "agent:unmapped-caller", 1)
 	off := writeTempConfig(t, body)
 	on := writeTempConfig(t, "mint_record_path: "+bad+"\n"+body)
 	var offErr, onErr error

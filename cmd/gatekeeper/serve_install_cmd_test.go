@@ -158,11 +158,11 @@ attestation:
     source: EXAMPLE_IDENTITY
   allow_os_user: true
   sidecar:
-    dir: /var/example
+    dir: example-dir
     file_prefix: p-
     session_id_env: EXAMPLE_SESSION
   sidecars:
-    - dir: /var/example
+    - dir: example-dir
       file_prefix: s-
       session_id_env: EXAMPLE_SPAWN
 roles: {}
