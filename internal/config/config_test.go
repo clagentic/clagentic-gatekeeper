@@ -36,8 +36,8 @@ roles:
     installation_id_path: secret/gk/builder/install-id
     private_key_path: secret/gk/builder/key
     entitled_identities:
-      - crew-agent-amos
-      - crew-agent-naomi
+      - example-caller-one
+      - example-caller-two
     app_slug: clagentic-builder
     app_slug_path: secret/gk/builder/app-slug
   custom:
@@ -91,7 +91,7 @@ attestation:
 	if builder.PrivateKeyPath != "secret/gk/builder/key" {
 		t.Errorf("builder.PrivateKeyPath = %q, want %q", builder.PrivateKeyPath, "secret/gk/builder/key")
 	}
-	wantEntitled := []string{"crew-agent-amos", "crew-agent-naomi"}
+	wantEntitled := []string{"example-caller-one", "example-caller-two"}
 	if len(builder.EntitledIdentities) != len(wantEntitled) {
 		t.Fatalf("builder.EntitledIdentities = %v, want %v", builder.EntitledIdentities, wantEntitled)
 	}
