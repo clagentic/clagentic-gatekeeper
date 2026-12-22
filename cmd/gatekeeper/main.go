@@ -97,7 +97,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  config set --config <path> [--check] [--if-unset] KEY=VALUE...   (set attestation.configured.{type,source,agent_id_source,session_id_source}, roles.<role>.entitled_identities=[a, b], roles.<role>.min_grade or mint_record_path; backs up, then writes atomically)")
 	fmt.Fprintln(os.Stderr, "  config get --config <path> [--json] [KEY...]   (read the same keys; no KEY lists them all)")
 	fmt.Fprintln(os.Stderr, "  config migrate --config <path> [--check]   (remove the keys this release no longer reads, with a backup; run it before installing the release over an existing config)")
-	fmt.Fprintln(os.Stderr, "  mint-record summary(--config <path> | --file <path>) [--since <duration or RFC 3339>] [--json]   (read-only counts of the mint record by command, caller source, subject and outcome; exit 3 when there is no record to read)")
+	fmt.Fprintln(os.Stderr, "  mint-record summary (--config <path> | --file <path>) [--since <duration or RFC 3339>] [--json]   (read-only counts of the mint record by command, caller source, subject and outcome; exit 3 when there is no record to read)")
 	fmt.Fprintln(os.Stderr, "  version [--json]   (source commit, commit_source and dirty flag the binary was built from)")
 }
 

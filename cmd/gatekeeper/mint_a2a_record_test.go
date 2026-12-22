@@ -39,11 +39,14 @@ func TestRunMintA2A_RecordsEveryDecision(t *testing.T) {
 	sink := filepath.Join(t.TempDir(), "mints.jsonl")
 	cfg := writeTempConfig(t, "mint_record_path: "+sink+"\n"+f.a2aConfig(f.assertionBlock(), srv.URL, keyEnv))
 
-	var permitErr, refuseErr error
+	noSection := writeTempConfig(t, "mint_record_path: "+sink+"\n"+f.a2aConfig("", srv.URL, keyEnv))
+
+	var permitErr, refuseErr, noSectionErr error
 	captureStdout(t, func() {
 		captureStderr(t, func() {
 			permitErr = runMintA2A([]string{"--audience", "peer-project-x", "--config", cfg})
 			refuseErr = runMintA2A([]string{"--audience", "not-an-audience", "--config", cfg})
+			noSectionErr = runMintA2A([]string{"--audience", "peer-project-x", "--config", noSection})
 		})
 	})
 	if permitErr != nil {
@@ -52,6 +55,9 @@ func TestRunMintA2A_RecordsEveryDecision(t *testing.T) {
 	if refuseErr == nil {
 		t.Fatal("want the unentitled audience refused")
 	}
+	if noSectionErr == nil || !strings.Contains(noSectionErr.Error(), "identity assertion is required") {
+		t.Fatalf("no assertion section: got %v, want a refusal naming the missing assertion", noSectionErr)
+	}
 
 	data, err := os.ReadFile(sink)
 	if err != nil {
@@ -59,12 +65,13 @@ func TestRunMintA2A_RecordsEveryDecision(t *testing.T) {
 	}
 	file := string(data)
 	lines := strings.Split(strings.TrimSuffix(file, "\n"), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("want 2 records, got %d: %q", len(lines), file)
+	if len(lines) != 3 {
+		t.Fatalf("want 3 records, got %d: %q", len(lines), file)
 	}
 	for i, wants := range [][]string{
 		{`"command":"mint-a2a"`, `"audience":"peer-project-x"`, `"subject":"` + a2aSubject + `"`, `"outcome":"ok"`},
 		{`"command":"mint-a2a"`, `"audience":"not-an-audience"`, `"subject":"` + a2aSubject + `"`, `"outcome":"error"`, `"failure_category":"entitlement"`},
+		{`"command":"mint-a2a"`, `"audience":"peer-project-x"`, `"outcome":"error"`, `"failure_category":"config"`},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(lines[i], want) {
@@ -86,8 +93,8 @@ func TestRunMintA2A_RecordsEveryDecision(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &sum); err != nil {
 		t.Fatal(err)
 	}
-	if len(sum.Commands) != 1 || sum.Commands[0].Command != "mint-a2a" || sum.Commands[0].Count != 2 || sum.Total != 2 {
-		t.Errorf("summary = %+v, want two records under mint-a2a and none under mint", sum)
+	if len(sum.Commands) != 1 || sum.Commands[0].Command != "mint-a2a" || sum.Commands[0].Count != 3 || sum.Total != 3 {
+		t.Errorf("summary = %+v, want three records under mint-a2a and none under mint", sum)
 	}
 }
 

@@ -257,7 +257,13 @@ func (s *Service) Mint(ctx context.Context, audience string) (a2atoken.Token, er
 	identity, err := s.resolveAssertion(ctx)
 	endPhase()
 	if err != nil {
-		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: fmt.Sprintf("resolve attested identity: %v", err)}, nil, categoryOr(ctx, err, mintrecord.CategoryEntitlement))
+		// With no provider at all the configuration cannot mint; a provider
+		// that found or refused an assertion is an attestation refusal.
+		category := mintrecord.CategoryEntitlement
+		if s.Resolver == nil {
+			category = mintrecord.CategoryConfig
+		}
+		s.decide(AuditEvent{Audience: audience, Permitted: false, Reason: fmt.Sprintf("resolve attested identity: %v", err)}, nil, categoryOr(ctx, err, category))
 		return a2atoken.Token{}, fmt.Errorf("a2amint: resolve attested identity: %w", err)
 	}
 
