@@ -44,11 +44,16 @@ merge:
     # Migrates the config lane mints load before the build that would refuse it
     # is installed. It runs from the merged tree because the installed binary
     # does not have the command yet, with the install step's inline Go values.
+    # Only callers an assertion or the configured source already identifies keep
+    # working after it. A caller known only through a sidecar or the OS user is
+    # refused from then on. `gatekeeper mint-record summary` (the last step's
+    # command, with a longer --since) shows whether any caller still resolves
+    # through one of those sources.
     # A single command with no shell operators; a second run writes nothing.
     # on_failure is fail and this is the first step, so a migration or read-back
     # that fails stops the run before the install.
     - cmd: "GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go go run ./cmd/gatekeeper config migrate --config /root/.config/clagentic/gatekeeper/config.yaml"
-      description: "Remove the attestation keys this release refuses to load from the config lane mints load through the token helper's --config (/root/.config/clagentic/gatekeeper/config.yaml). The installed binary reads the migrated file too, so mints keep working between this step and the install. Prints what it removed and the backup's path, or that the file is up to date. A file it cannot migrate is left as it was, and the run stops here."
+      description: "Remove the attestation keys this release refuses to load from the config lane mints load through the token helper's --config (/root/.config/clagentic/gatekeeper/config.yaml). The installed binary reads the migrated file too. Only callers an assertion or the configured source already identifies keep working after this step; a caller known only through a sidecar or the OS user is refused from then on. `gatekeeper mint-record summary --config /root/.config/clagentic/gatekeeper/config.yaml` shows whether any caller still resolves through one of those sources. Prints what it removed and the backup's path, or that the file is up to date. A file it cannot migrate is left as it was, and the run stops here."
       on_failure: fail
     # COMMIT={merged_sha}: loadout substitutes the documented {merged_sha}
     # placeholder with the merged commit in both loadout-merge and

@@ -117,7 +117,8 @@ delivered.
 
 **What this repository ships today:** the full A2A mint path —
 `gatekeeper mint-a2a`. The delivered assertion feeds a config-driven
-entitlement gate (`internal/a2apolicy`, `a2a_mapping`) which, once permitted,
+entitlement gate (`internal/a2apolicy`, `a2a_mapping`) which, once permitted
+and with the mapped A2A role in the assertion's `roles` list,
 brokers issuance of a peer-facing OIDC token through OpenBao
 (`internal/a2atoken` / `internal/a2amint`, `a2a_provider`): gatekeeper signs a
 short-lived assertion with its own key and exchanges it at OpenBao's JWT auth

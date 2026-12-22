@@ -241,6 +241,9 @@ roles:
 # refused fail-closed (internal/a2apolicy.DeniedError) naming the resolved
 # identity/role/audience — never a stale or guessed value.
 #
+# The mapping alone does not grant the role: the mapped A2A role must also be in
+# the delivered assertion's roles list, or `gatekeeper mint-a2a` refuses.
+#
 # ROSTER-AGNOSTIC EXAMPLE — invented names, generic role vocabulary; no
 # agent names appear here or in gatekeeper source. Substitute your own
 # deployment's real attested identities, role names, and peer audience

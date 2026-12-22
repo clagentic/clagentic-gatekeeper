@@ -260,9 +260,20 @@ A config that still carries `attestation.sidecar`, `attestation.sidecars` or
 `allow_os_user: false` is refused too.
 
 **Upgrading: migrate every existing config before you install the new build.**
-The earlier build reads a config without these keys, so callers keep working
-between the two steps and after a rollback. Run the command from the new source
-tree, since the installed build does not have it yet:
+The earlier build reads a config without these keys. Only a caller that an
+assertion or the configured source already identifies keeps working after the
+migration, between the two steps and after a rollback. A caller known only
+through a sidecar or the OS user is refused from the moment the config is
+migrated.
+
+Check for such callers first. Where the config sets `mint_record_path`,
+`gatekeeper mint-record summary --config <path>` shows whether any caller still
+resolves through one of those sources: they are listed as `sidecar` and
+`builtin` (the OS user). Without a mint record, check each caller's environment
+for an assertion or the configured source.
+
+Run the command from the new source tree, since the installed build does not have
+it yet:
 
 ```
 go run ./cmd/gatekeeper config migrate --config <path> [--check]
@@ -294,7 +305,8 @@ To migrate:
 boundary to a peer. Without a delivered assertion it refuses with `attestation:
 an identity assertion is required and none was delivered`, whether the assertion
 provider is configured or not, and an identity from `attestation.configured` is
-not accepted there. See "A2A token flow" below.
+not accepted there. The A2A role that `a2a_mapping` maps the caller to must also
+be in the assertion's `roles` list. See "A2A token flow" below.
 
 The contract for what an A2A *peer* validates is the Identity Assertion
 contract, [`docs/identity-contract.md`](identity-contract.md) (section 9).
@@ -351,6 +363,12 @@ commented-out) reference stanza.
 - **Identity present, requested audience covered**: the mapped role is
   returned for issuance to consume.
 
+The mapping alone does not grant the role. `gatekeeper mint-a2a` also requires
+the mapped A2A role to be in the delivered assertion's `roles` list, which is the
+caller's role ceiling ([`identity-contract.md`](identity-contract.md), section
+7). A role that is not listed, or an empty list, is refused naming the subject
+and the role, before any broker read or issuance call.
+
 ### Roster-agnostic by design
 
 Both the identity keys and the `role`/`audiences` values in `a2a_mapping`
@@ -389,7 +407,8 @@ and is *stronger*, not a workaround:
    covers the requested audience (`a2a_mapping` in `config.yaml`, documented
    above). An identity absent from the mapping, or a role that does not
    cover the requested audience, refuses here — **before any OpenBao call
-   at all**.
+   at all**. So does a mapped role that is not in the assertion's `roles`
+   list.
 3. **Gatekeeper signs a short-lived JWT ASSERTION** with its **own** key
    (`a2a_provider.assertion_private_key_path`, read from the broker like any
    other secret): `sub` = the already-attested, already-entitled caller
@@ -489,8 +508,9 @@ a2a_provider:
 gatekeeper mint-a2a --audience peer-project-x [--config path] [--json]
 ```
 
-Requires a delivered Identity Assertion (see "The mechanism" above) and a
-covering `a2a_mapping` entry for the resolved identity/audience pair.
+Requires a delivered Identity Assertion (see "The mechanism" above), a
+covering `a2a_mapping` entry for the resolved identity/audience pair, and the
+mapped A2A role in the assertion's `roles` list.
 `--json` emits `{"token", "expires_at", "subject"}`; the default output is
 the bare token string, matching `gatekeeper mint`'s own contract.
 
