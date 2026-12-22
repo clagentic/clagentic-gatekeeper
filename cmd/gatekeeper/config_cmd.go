@@ -696,13 +696,7 @@ func writeBackup(path string, data []byte, fi os.FileInfo) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("config: backup: %w", err)
 		}
-		err = writeSynced(f, data)
-		if err == nil {
-			err = os.Chmod(name, fi.Mode().Perm())
-		}
-		if err == nil {
-			err = keepOwner(name, fi)
-		}
+		err = writeSynced(f, data, fi.Mode().Perm(), fi)
 		if err != nil {
 			os.Remove(name)
 			return "", fmt.Errorf("config: backup: %w", err)
@@ -712,9 +706,18 @@ func writeBackup(path string, data []byte, fi os.FileInfo) (string, error) {
 	return "", errors.New("config: backup: no free backup name")
 }
 
-// writeSynced writes data, fsyncs and closes f.
-func writeSynced(f *os.File, data []byte) error {
+// writeSynced writes data, gives f mode and, when replaced is not nil, the
+// owner of replaced, then fsyncs and closes f. Mode and owner go through the
+// descriptor, so they reach the file that was opened whatever its name points at
+// by then.
+func writeSynced(f *os.File, data []byte, mode os.FileMode, replaced os.FileInfo) error {
 	_, err := f.Write(data)
+	if err == nil {
+		err = setMode(f, mode)
+	}
+	if err == nil && replaced != nil {
+		err = keepOwner(f, replaced)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -736,13 +739,7 @@ func atomicReplace(path string, data []byte, fi os.FileInfo) (err error) {
 			os.Remove(tmp.Name())
 		}
 	}()
-	if err = writeSynced(tmp, data); err != nil {
-		return err
-	}
-	if err = os.Chmod(tmp.Name(), fi.Mode().Perm()); err != nil {
-		return err
-	}
-	if err = keepOwner(tmp.Name(), fi); err != nil {
+	if err = writeSynced(tmp, data, fi.Mode().Perm(), fi); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
