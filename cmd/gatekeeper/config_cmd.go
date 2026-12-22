@@ -43,11 +43,13 @@ func configUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  gatekeeper config set --config <path> [--check] [--if-unset] KEY=VALUE...")
 	fmt.Fprintln(w, "  gatekeeper config get --config <path> [--json] [KEY...]")
+	fmt.Fprintln(w, "  gatekeeper config migrate --config <path> [--check]")
 	fmt.Fprintln(w, "keys: "+supportedConfigKeys)
 }
 
-// runConfig is the `config` command: set and get over the mint config file. It
-// returns the process exit status: 0, 1 for a refusal, 2 for a usage error.
+// runConfig is the `config` command: set, get and migrate over the mint config
+// file. It returns the process exit status: 0, 1 for a refusal, 2 for a usage
+// error.
 func runConfig(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		configUsage(stderr)
@@ -59,6 +61,8 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		err = runConfigSet(args[1:], stdout, stderr)
 	case "get":
 		err = runConfigGet(args[1:], stdout, stderr)
+	case "migrate":
+		err = runConfigMigrate(args[1:], stdout, stderr)
 	default:
 		err = usageError{fmt.Sprintf("config: unknown subcommand %q", args[0])}
 	}
@@ -400,32 +404,41 @@ func (a configAssign) line(check bool) string {
 	return fmt.Sprintf("%s%s: %s -> %s", prefix, a.key.name, a.old, a.new)
 }
 
-// openConfig reads the file and parses it the way every command does. A writer
-// (forWrite) refuses a symlink, since a rename would replace the link and not
-// the file it points to. It returns the bytes, the parsed document and the
-// file's own stat.
-func openConfig(path string, forWrite bool) ([]byte, *yaml.Node, os.FileInfo, error) {
+// readConfigFile reads the file's bytes and own stat without parsing them. A
+// writer (forWrite) refuses a symlink, since a rename would replace the link and
+// not the file it points to.
+func readConfigFile(path string, forWrite bool) ([]byte, os.FileInfo, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil, nil, fmt.Errorf("config file not found: %s", path)
+			return nil, nil, fmt.Errorf("config file not found: %s", path)
 		}
-		return nil, nil, nil, fmt.Errorf("config: %w", err)
+		return nil, nil, fmt.Errorf("config: %w", err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		if forWrite {
-			return nil, nil, nil, fmt.Errorf("config: %s is a symlink; pass the file it points to", path)
+			return nil, nil, fmt.Errorf("config: %s is a symlink; pass the file it points to", path)
 		}
 		if fi, err = os.Stat(path); err != nil {
-			return nil, nil, nil, fmt.Errorf("config: %w", err)
+			return nil, nil, fmt.Errorf("config: %w", err)
 		}
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, nil, nil, fmt.Errorf("config: %s is not a regular file", path)
+		return nil, nil, fmt.Errorf("config: %s is not a regular file", path)
 	}
-	orig, err := os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("config: %w", err)
+		return nil, nil, fmt.Errorf("config: %w", err)
+	}
+	return data, fi, nil
+}
+
+// openConfig reads the file and parses it the way every command does. It returns
+// the bytes, the parsed document and the file's own stat.
+func openConfig(path string, forWrite bool) ([]byte, *yaml.Node, os.FileInfo, error) {
+	orig, fi, err := readConfigFile(path, forWrite)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if _, err := config.LoadBytes(path, orig); err != nil {
 		return nil, nil, nil, err
@@ -516,17 +529,98 @@ func runConfigSet(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	backup, err := writeConfigFile(*cfgPath, orig, out, fi)
+	if _, err := replaceVerified(*cfgPath, orig, out, fi, assigns); err != nil {
+		return err
+	}
+	printAssigns(stdout, assigns, false)
+	return nil
+}
+
+// replaceVerified backs the file up, replaces it atomically and reads it back,
+// restoring the prior bytes when the read-back refuses or disagrees. It returns
+// the backup's path.
+func replaceVerified(path string, orig, out []byte, fi os.FileInfo, assigns []configAssign) (string, error) {
+	backup, err := writeConfigFile(path, orig, out, fi)
+	if err != nil {
+		return "", err
+	}
+	if err := verifyWritten(path, assigns); err != nil {
+		if rerr := atomicReplace(path, orig, fi); rerr != nil {
+			return "", errors.Join(err, fmt.Errorf("config: restoring the prior file failed; it is saved at %s: %w", backup, rerr))
+		}
+		return "", fmt.Errorf("%w; the prior file is restored (backup %s)", err, backup)
+	}
+	return backup, nil
+}
+
+// runConfigMigrate applies the release migrations that need no serve unit to a
+// config file. It reads the file without loading it, since the file it exists
+// for is one the loader refuses. Nothing is written unless the result loads.
+func runConfigMigrate(args []string, stdout, stderr io.Writer) error {
+	fs, cfgPath := configFlags("migrate", stderr)
+	check := fs.Bool("check", false, "print what would change and write nothing")
+	if err := parseConfigFlags(fs, args, cfgPath); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return usageError{"config migrate: takes no arguments"}
+	}
+	orig, fi, err := readConfigFile(*cfgPath, true)
 	if err != nil {
 		return err
 	}
-	if err := verifyWritten(*cfgPath, assigns); err != nil {
-		if rerr := atomicReplace(*cfgPath, orig, fi); rerr != nil {
-			return errors.Join(err, fmt.Errorf("config: restoring the prior file failed; it is saved at %s: %w", backup, rerr))
-		}
-		return fmt.Errorf("%w; the prior file is restored (backup %s)", err, backup)
+	var doc yaml.Node
+	if err := yaml.Unmarshal(orig, &doc); err != nil {
+		return fmt.Errorf("config: parse %s: %w", *cfgPath, err)
 	}
-	printAssigns(stdout, assigns, false)
+
+	prefix := ""
+	if *check {
+		prefix = "check: "
+	}
+	var report []string
+	changed := false
+	for _, m := range configMigrations {
+		if m.needsUnit {
+			continue
+		}
+		did, reason := m.apply(&doc, migrationFacts{})
+		verb := "not applied"
+		if did {
+			verb, changed = "applied", true
+		}
+		report = append(report, fmt.Sprintf("%smigration %s: %s: %s", prefix, m.name, verb, reason))
+	}
+	out := orig
+	if changed {
+		if out, err = encodeConfig(&doc); err != nil {
+			return fmt.Errorf("config: encode: %w", err)
+		}
+	}
+	cfg, err := config.LoadBytes(*cfgPath, out)
+	if err == nil {
+		err = checkLoaded(cfg, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("config migrate: the result does not load, nothing written: %w", err)
+	}
+
+	var outcome string
+	switch {
+	case !changed:
+		outcome = fmt.Sprintf("%sconfig %s: up to date; nothing written", prefix, *cfgPath)
+	case *check:
+		outcome = fmt.Sprintf("%sconfig %s: would be rewritten; nothing written", prefix, *cfgPath)
+	default:
+		backup, err := replaceVerified(*cfgPath, orig, out, fi, nil)
+		if err != nil {
+			return err
+		}
+		outcome = fmt.Sprintf("config %s: rewritten; backup: %s", *cfgPath, backup)
+	}
+	for _, line := range append(report, outcome) {
+		fmt.Fprintln(stdout, line)
+	}
 	return nil
 }
 

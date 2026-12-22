@@ -24,23 +24,26 @@ type migrationFacts struct {
 
 // configMigration is one named, ordered release change to a config file. apply
 // edits the parsed document in place and says whether it changed anything and
-// why or why not. Later releases add rows to configMigrations.
+// why or why not. needsUnit marks a migration that reads migrationFacts, so
+// only serve-install, which has a unit, can apply it; config migrate applies the
+// others to any config file. Later releases add rows to configMigrations.
 type configMigration struct {
-	name  string
-	apply func(doc *yaml.Node, f migrationFacts) (changed bool, reason string)
+	name      string
+	apply     func(doc *yaml.Node, f migrationFacts) (changed bool, reason string)
+	needsUnit bool
 }
 
 var configMigrations = []configMigration{
-	{"spawn-root-volatile", migrateSpawnRootVolatile},
-	{"remove-legacy-attestation-keys", migrateRemoveLegacyAttestationKeys},
+	{"spawn-root-volatile", migrateSpawnRootVolatile, true},
+	{"remove-legacy-attestation-keys", migrateRemoveLegacyAttestationKeys, false},
 }
 
 // migrateRemoveLegacyAttestationKeys drops the attestation keys of the removed
 // sidecar and OS-user providers (config.RemovedAttestationKeys: sidecar,
 // sidecars, allow_os_user) from the document and names the ones it removed. A
-// config that still names one refuses at load, so this runs before the service
-// is restarted on the new build. Nothing else in the document changes, and a
-// document without them is left as it is, so a second run writes nothing.
+// config that still names one refuses at load, so this runs before the build
+// that refuses it reads the file. No other key or value changes, and a document
+// without them is left as it is, so a second run writes nothing.
 func migrateRemoveLegacyAttestationKeys(doc *yaml.Node, _ migrationFacts) (bool, string) {
 	root := doc
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {

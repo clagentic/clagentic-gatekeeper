@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,6 +51,88 @@ const configFixtureEnvOnly = configFixtureBase + `attestation:
 // written there.
 const configFixtureRecordPath = "/var/example/mints.jsonl"
 
+// deployedShapeHead, formerSidecarsBlock and deployedShapeTail are one config
+// in the key shape a minting deployment holds, split around the list an earlier
+// release read, so the migrated file is exactly head + tail. {API}, {JWKS} and
+// {RECORD} are filled by the built-binary test.
+const (
+	deployedShapeHead = `# mint config
+github:
+  owner: example-org
+  api_base: {API}
+broker:
+  type: env
+token:
+  ttl_minutes: 30
+mint_record_path: {RECORD}
+attestation:
+  configured:
+    type: env
+    source: EXAMPLE_SUBJECT
+    agent_id_source: EXAMPLE_AGENT_ID
+    session_id_source: EXAMPLE_SESSION_ID
+`
+	formerSidecarsBlock = `  sidecars:
+    - dir: example-dir
+      file_prefix: session-
+      session_id_env: EXAMPLE_SESSION
+    - dir: example-dir
+      file_prefix: spawn-
+      session_id_env: EXAMPLE_SPAWN
+`
+	deployedShapeTail = `  assertion:
+    issuers:
+      - iss: https://issuer.example
+        jwks: {JWKS}
+roles:
+  builder:
+    app_id_path: GK_ASSERT_BUILDER_APPID
+    installation_id_path: GK_ASSERT_BUILDER_INSTALLID
+    private_key_path: GK_ASSERT_BUILDER_KEY
+    entitled_identities:
+      - example-caller
+    app_slug: slug-builder
+    app_slug_path: GK_ASSERT_BUILDER_SLUG
+  reviewer:
+    app_id_path: EXAMPLE_REVIEWER_APPID
+    installation_id_path: EXAMPLE_REVIEWER_INSTALLID
+    private_key_path: EXAMPLE_REVIEWER_KEY
+    entitled_identities:
+      - example-caller
+    app_slug: slug-reviewer
+    app_slug_path: EXAMPLE_REVIEWER_SLUG
+  merger:
+    app_id_path: EXAMPLE_MERGER_APPID
+    installation_id_path: EXAMPLE_MERGER_INSTALLID
+    private_key_path: EXAMPLE_MERGER_KEY
+    entitled_identities:
+      - example-caller
+    app_slug: slug-merger
+    app_slug_path: EXAMPLE_MERGER_SLUG
+  security:
+    app_id_path: EXAMPLE_SECURITY_APPID
+    installation_id_path: EXAMPLE_SECURITY_INSTALLID
+    private_key_path: EXAMPLE_SECURITY_KEY
+    entitled_identities:
+      - example-caller
+    app_slug: slug-security
+    app_slug_path: EXAMPLE_SECURITY_SLUG
+  reader:
+    app_id_path: EXAMPLE_READER_APPID
+    installation_id_path: EXAMPLE_READER_INSTALLID
+    private_key_path: EXAMPLE_READER_KEY
+    entitled_identities:
+      - example-caller
+    app_slug: slug-reader
+    app_slug_path: EXAMPLE_READER_SLUG
+`
+)
+
+// deployedShape fills the placeholders of a piece of that config.
+func deployedShape(api, jwks, record string, parts ...string) string {
+	return strings.NewReplacer("{API}", api, "{JWKS}", jwks, "{RECORD}", record).Replace(strings.Join(parts, ""))
+}
+
 // dirState is every entry of dir with its bytes and modification time.
 func dirState(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -75,14 +158,20 @@ func TestConfigSet(t *testing.T) {
 		"attestation.configured.agent_id_source=AGENT_VAR", "attestation.configured.session_id_source=SESSION_VAR",
 	}
 	roleR := func(c *config.Config) config.RoleConfig { return c.Roles["r"] }
+	stored := deployedShape("https://git.example.invalid", "example-jwks.json", configFixtureRecordPath, deployedShapeHead, formerSidecarsBlock, deployedShapeTail)
+	migrated := deployedShape("https://git.example.invalid", "example-jwks.json", configFixtureRecordPath, deployedShapeHead, deployedShapeTail)
+	const removedLine = "migration remove-legacy-attestation-keys: applied: removed attestation.sidecars (the sidecar and OS-user providers are gone; the mint chain is the assertion, then attestation.configured)\n"
+	const upToDate = "migration remove-legacy-attestation-keys: not applied: attestation carries no removed key\nconfig {cfg}: up to date; nothing written\n"
+	migrate := []string{"migrate", "--config", "{cfg}"}
 	rows := []struct {
 		name     string
 		fixture  string
+		file     string // the config file's name, config.yaml when empty
 		symlink  bool
 		args     []string
 		readBack func(string) (*config.Config, error)
 		code     int
-		out      string // exact stdout
+		out      string // exact stdout, with {cfg} and {bak} for the two paths
 		errSub   string // substring of stderr
 		changed  bool   // the file's bytes change and a backup is written
 		keepsOld bool   // the file ends equal to its prior bytes after a restore
@@ -207,11 +296,31 @@ func TestConfigSet(t *testing.T) {
 		{name: "AC9 an empty value on an absent key is unchanged", fixture: configFixtureBase,
 			args: []string{"set", "--config", "{cfg}", "roles.s.min_grade="},
 			out:  "roles.s.min_grade: unchanged ((unset))\n"},
+		{name: "migrate removes the sidecars list and nothing else", fixture: stored, changed: true, args: migrate,
+			out: removedLine + "config {cfg}: rewritten; backup: {bak}\n",
+			after: func(t *testing.T, _ *config.Config, file string) {
+				if file != migrated {
+					t.Errorf("migrated file:\n%s\nwant:\n%s", file, migrated)
+				}
+			}},
+		{name: "migrate on a migrated file writes nothing", fixture: migrated, args: migrate, out: upToDate},
+		{name: "migrate --check writes nothing", fixture: stored, args: append(append([]string{}, migrate...), "--check"),
+			out: "check: " + removedLine + "check: config {cfg}: would be rewritten; nothing written\n"},
+		{name: "migrate refuses a result that does not load", code: 1, errSub: "does not load, nothing written",
+			fixture: "x-former: &former\n  allow_os_user: true\nattestation:\n  <<: *former\n  sidecars: []\n", args: migrate},
+		{name: "migrate refuses a file it cannot write beside", fixture: stored, file: strings.Repeat("c", 250), code: 1, errSub: "backup", args: migrate},
+		{name: "migrate refuses a symlinked config", fixture: stored, symlink: true, code: 1, errSub: "symlink", args: migrate},
+		{name: "migrate restores the file when the read-back fails", fixture: stored, code: 1, keepsOld: true, errSub: "read-back", args: migrate,
+			readBack: func(string) (*config.Config, error) { return nil, errors.New("injected") }},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			p := filepath.Join(dir, "config.yaml")
+			name := tc.file
+			if name == "" {
+				name = "config.yaml"
+			}
+			p := filepath.Join(dir, name)
 			target := p
 			if tc.fixture != "" {
 				if tc.symlink {
@@ -251,10 +360,16 @@ func TestConfigSet(t *testing.T) {
 			if tc.code != 0 && stdout.Len() != 0 {
 				t.Errorf("a refusal printed to stdout: %q", stdout.String())
 			}
-			if tc.code == 0 && stdout.String() != tc.out {
-				t.Errorf("stdout:\n%s\nwant:\n%s", stdout.String(), tc.out)
-			}
 			after := dirState(t, dir)
+			want := strings.ReplaceAll(tc.out, "{cfg}", p)
+			for n := range after {
+				if strings.HasPrefix(n, "config.yaml.bak-") {
+					want = strings.ReplaceAll(want, "{bak}", filepath.Join(dir, n))
+				}
+			}
+			if tc.code == 0 && stdout.String() != want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", stdout.String(), want)
+			}
 			switch {
 			case tc.keepsOld:
 				if !strings.HasPrefix(after["config.yaml"], tc.fixture+"|") {

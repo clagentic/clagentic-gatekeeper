@@ -77,8 +77,8 @@ func removedAttestationKeysError(path string, keys []string) error {
 	if len(keys) > 1 {
 		verb, object = "are", "them"
 	}
-	return fmt.Errorf("config %s: %s %s removed and no longer read; remove %s from the config (gatekeeper serve-install does it for an installed config), see %s",
-		path, strings.Join(named, ", "), verb, object, attestationMigrationDoc)
+	return fmt.Errorf("config %s: %s %s removed and no longer read; remove %s with `gatekeeper config migrate --config %s`, see %s",
+		path, strings.Join(named, ", "), verb, object, path, attestationMigrationDoc)
 }
 
 // RemovedIdentityKeysWarning returns the single deprecation line for removed
