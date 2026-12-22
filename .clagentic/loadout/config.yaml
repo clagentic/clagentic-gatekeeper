@@ -14,10 +14,9 @@
 # entirely). Before this file existed, a GitHub merge via loadout-merge ran
 # no post-merge step at all, leaving the deployed /usr/local/bin/gatekeeper
 # binary stale relative to origin/main (root cause of a reader mint
-# resolving against an old single-sidecar binary that predated the
-# attestation.sidecars list).
+# resolving against a binary older than the config it read).
 #
-# This step is migrated verbatim (same cmd, same on_failure) from
+# The install step is migrated verbatim (same cmd, same on_failure) from
 # .crew/naomi.yaml's post_merge_steps (see that file's own extensive
 # lr-c05c / lr-6e96 / lr-f193 history on why the step is a single command
 # with no shell operators) — .crew/naomi.yaml is left UNCHANGED; it remains
@@ -28,7 +27,7 @@
 # checkout of the base branch; otherwise it runs the steps in a tool-owned git
 # worktree detached at the merged SHA and exports its path as
 # CLAGENTIC_LOADOUT_MERGE_TREE. Go's VCS stamping gave no commit in that tree,
-# so the install step passes the commit explicitly (see step 0).
+# so the install step passes the commit explicitly (see that step).
 #
 # GOPATH/GOMODCACHE/GOCACHE are supplied inline on the cmd, matching
 # .crew/naomi.yaml's existing step exactly: these are machine-specific
@@ -42,13 +41,22 @@
 # paths.
 merge:
   post_merge_steps:
+    # Migrates the config lane mints load before the build that would refuse it
+    # is installed. It runs from the merged tree because the installed binary
+    # does not have the command yet, with the install step's inline Go values.
+    # A single command with no shell operators; a second run writes nothing.
+    # on_failure is fail and this is the first step, so a migration or read-back
+    # that fails stops the run before the install.
+    - cmd: "GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go go run ./cmd/gatekeeper config migrate --config /root/.config/clagentic/gatekeeper/config.yaml"
+      description: "Remove the attestation keys this release refuses to load from the config lane mints load through the token helper's --config (/root/.config/clagentic/gatekeeper/config.yaml). The installed binary reads the migrated file too, so mints keep working between this step and the install. Prints what it removed and the backup's path, or that the file is up to date. A file it cannot migrate is left as it was, and the run stops here."
+      on_failure: fail
     # COMMIT={merged_sha}: loadout substitutes the documented {merged_sha}
     # placeholder with the merged commit in both loadout-merge and
     # loadout-post-merge (the same value is exported as
     # CLAGENTIC_LOADOUT_MERGED_SHA), and the Makefile links it in as
     # main.buildCommit.
     - cmd: "GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go make install PREFIX=/usr/local COMMIT={merged_sha}"
-      description: "Rebuild and install the role-scoped mint binary via the shared parameterized `make install` target so reference-role changes (e.g. builder workflows:write, lr-8681; multi-sidecar attestation.sidecars, lr-86779f) take effect on this host without a manual redeploy. GOPATH/GOMODCACHE/GOCACHE/PREFIX are supplied inline here, our-env-only, off the shipped Makefile's own defaults. COMMIT comes from the {merged_sha} placeholder that loadout substitutes with the merged commit before the step runs, not from git or Go's VCS stamping, so the installed binary reports the merged commit. Runs against the merged commit in the tree loadout prepares before invoking post_merge_steps."
+      description: "Rebuild and install the role-scoped mint binary via the shared parameterized `make install` target so reference-role changes (e.g. builder workflows:write) take effect on this host without a manual redeploy. GOPATH/GOMODCACHE/GOCACHE/PREFIX are supplied inline here, our-env-only, off the shipped Makefile's own defaults. COMMIT comes from the {merged_sha} placeholder that loadout substitutes with the merged commit before the step runs, not from git or Go's VCS stamping, so the installed binary reports the merged commit. Runs against the merged commit in the tree loadout prepares before invoking post_merge_steps."
       on_failure: fail
     # Readback of the install above: the installed binary prints the commit and
     # dirty flag it was built from, so the merge output carries what is now
@@ -83,7 +91,7 @@ merge:
     # the install passed and a failed record setting must not report the merge
     # as failed.
     - cmd: "/usr/local/bin/gatekeeper config set --config /root/.config/clagentic/gatekeeper/config.yaml --if-unset mint_record_path=/var/lib/clagentic-gatekeeper/mint-records.jsonl"
-      description: "Set mint_record_path on the deployed config (/root/.config/clagentic/gatekeeper/config.yaml, the file lane mints load through the token helper's --config) when it is unset, so every mint and mint-a2a appends one record line to a file under the serve unit's StateDirectory. This is this deployment's evidence window: after at least 24 hours of normal lane traffic, `gatekeeper mint-record summary --config /root/.config/clagentic/gatekeeper/config.yaml --since 24h` shows which attestation providers the live callers resolve through. A value already set is kept. Prints the key's old and new value and writes a backup beside the config when it changes."
+      description: "Set mint_record_path on the deployed config (/root/.config/clagentic/gatekeeper/config.yaml, the file lane mints load through the token helper's --config) when it is unset, so every mint and mint-a2a appends one record line to a file under the serve unit's StateDirectory. `gatekeeper mint-record summary --config /root/.config/clagentic/gatekeeper/config.yaml --since 24h` shows which attestation providers the live callers resolve through. A value already set is kept. Prints the key's old and new value and writes a backup beside the config when it changes."
       on_failure: warn
     # Brings the running serve onto the build just installed. Single command, no
     # shell operators; --binary follows the install step's PREFIX and
@@ -102,11 +110,11 @@ merge:
     - cmd: "GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go make live-test LIVETEST_ARGS=--no-runtime"
       description: "Run the live harness on the merged tree without a runtime CLI: self-check fresh and stale, and old-kid verification after a key rotation."
       on_failure: warn
-    # Last step: the evidence check for the sidecar and OS-user provider removal.
+    # Last step: shows that lane mints still resolve after the install.
     # Read-only. Single command, no shell operators. on_failure is warn: it
     # reports a window, it does not gate the merge.
     - cmd: "/usr/local/bin/gatekeeper mint-record summary --config /root/.config/clagentic/gatekeeper/config.yaml --since 1h"
-      description: "The PR 80 evidence check, read from /root/.config/clagentic/gatekeeper/config.yaml (the file lane mints load through the token helper's --config): summarise the last hour of the mint record by command, caller source, subject and outcome. At merge it is expected to read exit 3 (the record was just turned on and no file exists yet) or zero mints. run_post_merge re-runs it within the hour after the first lane mint following install, and at least one mint line must show."
+      description: "Read from /root/.config/clagentic/gatekeeper/config.yaml (the file lane mints load through the token helper's --config): summarise the last hour of the mint record by command, caller source, subject and outcome. Every mint line with an identity is expected to show the assertion or configured source. Zero mints in the hour is not a failure; a later run within an hour of a lane mint shows it."
       on_failure: warn
 
 # roles (lr-9c7f47): this repo declares its OWN role -> verb-set taxonomy
