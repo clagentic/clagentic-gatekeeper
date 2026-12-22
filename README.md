@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://clagentic.ai"><img src="https://img.shields.io/badge/-clagentic.ai-00CFFF?style=flat&logoColor=white" alt="clagentic.ai" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-FSL--1.1--MIT-blue?style=flat" alt="License: FSL-1.1-MIT" /></a>
-  <img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.22+" />
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.26+" />
   <a href="https://ko-fi.com/clagentic"><img src="https://img.shields.io/badge/Ko--fi-FF5E5B?style=flat&logo=ko-fi&logoColor=white&label=support" alt="Support on Ko-fi" /></a>
 </p>
 
@@ -299,8 +299,10 @@ The `files` form maps each path to its package through
 `internal/tools/gotestfiles`, a repo-internal tool that is not part of the
 shipped binary.
 
-Requires Go 1.22+. External dependencies are `gopkg.in/yaml.v3` (config) and
-`golang.org/x/sys` (handle-relative no-follow opens on every unix platform).
+Requires Go 1.26 or newer. `go.mod` also names a toolchain; a Go from 1.21 on
+fetches it itself unless `GOTOOLCHAIN=local`. External dependencies are
+`gopkg.in/yaml.v3` (config) and `golang.org/x/sys` (handle-relative no-follow
+opens on every unix platform).
 
 ## Install
 

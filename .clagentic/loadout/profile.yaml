@@ -15,6 +15,12 @@ test:
   report_format: go-test-json
   # The go build cache must be writable inside the run's sandbox; GOCACHE is passed through.
   cache_env: [GOCACHE]
+  # Fetches the toolchain and modules from the public proxy only, never directly from a module's
+  # own server, whatever the caller's environment says. Runs outside the sandbox with the network.
+  # A branch can still name any module the proxy serves, with its own go.sum hash, and can still
+  # edit this line.
+  prepare: [env, GOPROXY=https://proxy.golang.org, GONOPROXY=none, GOWORK=off, go, mod, download]
+  prepare_when: [go.mod, go.sum]
   # -timeout 30m: the default 10m per-package limit is below the cross-platform build check's runtime.
   full: [go, test, -timeout, 30m, -json, ./...]
   # `test run files <paths>` appends the paths to this argv. The mapper turns them into their
@@ -25,3 +31,10 @@ test:
   tiers:
     # Race detector over the whole module; run with `test run tier race`.
     race: [go, test, -timeout, 30m, -race, -json, ./...]
+build:
+  packages: {argv: [go, build, ./...], cache_env: [GOCACHE]}
+# go vet also compiles the test files; the module must compile off linux.
+lint:
+  vet-linux: {argv: [env, GOOS=linux, go, vet, ./...], cache_env: [GOCACHE]}
+  vet-darwin: {argv: [env, GOOS=darwin, go, vet, ./...], cache_env: [GOCACHE]}
+  vet-windows: {argv: [env, GOOS=windows, go, vet, ./...], cache_env: [GOCACHE]}
