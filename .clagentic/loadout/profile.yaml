@@ -15,9 +15,11 @@ test:
   report_format: go-test-json
   # The go build cache must be writable inside the run's sandbox; GOCACHE is passed through.
   cache_env: [GOCACHE]
-  # Fetches the toolchain go.mod names and the modules; runs outside the sandbox, with the
-  # network. The test, build and lint commands run without one and read the module cache.
-  prepare: [go, mod, download]
+  # Fetches the toolchain and modules from the public proxy only, never directly from a module's
+  # own server, whatever the caller's environment says. Runs outside the sandbox with the network.
+  # A branch can still name any module the proxy serves, with its own go.sum hash, and can still
+  # edit this line.
+  prepare: [env, GOPROXY=https://proxy.golang.org, GONOPROXY=none, GOWORK=off, go, mod, download]
   prepare_when: [go.mod, go.sum]
   # -timeout 30m: the default 10m per-package limit is below the cross-platform build check's runtime.
   full: [go, test, -timeout, 30m, -json, ./...]
