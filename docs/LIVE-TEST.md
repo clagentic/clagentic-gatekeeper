@@ -150,8 +150,8 @@ nothing else:
 | `runtime-claude-code/compound-command` | A compound command is delivered the variable and not denied. |
 | `runtime-claude-code/unruled-command-still-prompts` | A command no rule covers is still denied, so the single allow rule opened nothing else. |
 | `runtime-claude-code/read-only-commands-no-new-prompt` | With only the rule `hooks-install` writes (no rule for any command the shape runs), `date`, `pwd`, `ls`, `cat`, `head`, `wc`, `ls \| wc -l` and `echo` run with no permission denial, and the file they read is printed. `compound-command` is the mixed counterpart: a read-only utility next to a program is still delivered the variable. |
-| `runtime-claude-code/foreground-subagent-mint/assertion` | A foreground subagent runs `mint` and mints from the assertion the hook delivered to that agent (an audit line is printed). |
-| `runtime-claude-code/background-subagent-mint/assertion` | The same for a background subagent. |
+| `runtime-cli/foreground-subagent-mint/assertion` | A foreground subagent runs `mint` and mints from the assertion the hook delivered to that agent (an audit line is printed). |
+| `runtime-cli/background-subagent-mint/assertion` | The same for a background subagent. |
 
 Sandboxed runtime shapes: each is one headless session registered by
 `hooks-install --allow-rewritten` (so with no export-prefix allow rule) and a

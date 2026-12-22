@@ -255,8 +255,21 @@ refused.
 
 A config that still carries `attestation.sidecar`, `attestation.sidecars` or
 `attestation.allow_os_user` is refused at load by every command that reads it
-(`mint`, `mint-a2a`, `serve`, `config`), naming each key and this section. The
-value of the key does not matter: `allow_os_user: false` is refused too.
+(`mint`, `mint-a2a`, `serve`, `config set`, `config get`), naming each key, the
+`config migrate` command and this section. The value of the key does not matter:
+`allow_os_user: false` is refused too.
+
+**Upgrading: migrate every existing config before you install the new build.**
+The earlier build reads a config without these keys, so callers keep working
+between the two steps and after a rollback. Run the command from the new source
+tree, since the installed build does not have it yet:
+
+```
+go run ./cmd/gatekeeper config migrate --config <path> [--check]
+```
+
+`serve-install` migrates only the config the serve unit names. A separate config
+that `mint` reads needs its own run.
 
 To migrate:
 
@@ -267,13 +280,12 @@ To migrate:
    the role's `entitled_identities` when the source is `configured`; an
    assertion is entitled by its own roles.
 2. Remove `attestation.sidecar`, `attestation.sidecars` and
-   `attestation.allow_os_user` from the config. For an installed config,
-   `gatekeeper serve-install` does this: its migration
-   `remove-legacy-attestation-keys` removes those three keys, prints each key it
-   removed, leaves every other key and comment as it is, and a second run writes
-   nothing (see "Installing and updating the unit"). It runs before
-   `serve-restart`, so the restarted service never loads a config that names
-   them.
+   `attestation.allow_os_user` from the config with `gatekeeper config migrate
+   --config <path>`. Its migration `remove-legacy-attestation-keys` removes those
+   three keys, prints each key it removed and the backup's path, leaves every
+   other key, value and comment as it is, and a second run writes nothing (see
+   "Migrating a config"). `gatekeeper serve-install` applies the same migration
+   to the serve unit's config, before `serve-restart`.
 3. A spawned subagent that has no assertion and no configured source is refused
    naming the missing identity. It is never resolved as its parent: no variable
    in its environment and no file at a path a sidecar used to read is consulted.
@@ -1062,6 +1074,26 @@ values it prints.
 
 Exit status: 0 on success, 1 when a value, a key or the file is refused, 2 for
 a usage error such as a missing `--config`.
+
+### Migrating a config
+
+```
+gatekeeper config migrate --config <path> [--check]
+```
+
+Applies the release migrations that need no serve unit (today
+`remove-legacy-attestation-keys`) to any config file, including one this build
+refuses to load. It prints one line per migration and then what happened to the
+file. When something changes it saves the prior bytes to
+`<path>.bak-<UTC stamp>` and replaces the file as `config set` does: same mode
+and owner, then read back through the loader, with the prior bytes restored if
+that fails. The file is re-encoded, so comments are kept and indentation is
+normalised to two spaces.
+
+Nothing is written when there is nothing to migrate, under `--check`, or when
+the result would not load. Exit status: 0 on success, 1 when the file is refused
+or cannot be written (it is left as it was, and stderr says why), 2 for a usage
+error.
 
 ### No reload
 

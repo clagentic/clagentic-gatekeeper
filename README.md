@@ -105,8 +105,8 @@ Identity Assertion when `attestation.assertion` is configured, then
 `attestation.configured`. A caller neither identifies is refused. The sidecar
 and OS-user providers of earlier releases are removed; a config that still names
 `attestation.sidecar`, `attestation.sidecars` or `attestation.allow_os_user` is
-refused at load, and `gatekeeper serve-install` removes them from an installed
-config (see
+refused at load. `gatekeeper config migrate --config <path>` removes them from an
+existing config; run it before installing the new build (see
 [`docs/SETUP.md`](docs/SETUP.md#migrating-off-the-sidecar-and-os-user-providers)).
 
 A remote-facing, agent-to-agent caller — a caller whose minted credential
