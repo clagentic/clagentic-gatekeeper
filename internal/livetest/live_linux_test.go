@@ -229,12 +229,20 @@ func TestInterruptLeavesNothingBehind(t *testing.T) {
 	go func() { waited <- cmd.Wait() }()
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 
-	// The private directory exists once the harness has started its run, which
-	// is long enough before the last shape that the interrupt always lands.
+	// The socket exists only once the harness's serve is up, so the interrupt has
+	// a serve to stop; the shapes that follow keep the run going long enough for
+	// it to land.
 	deadline := time.Now().Add(60 * time.Second)
-	for len(leftovers(t, parent)) == 0 {
+	for {
+		socks, err := filepath.Glob(filepath.Join(parent, "*", "s.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(socks) > 0 {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the harness never started its run\n%s", out.String())
+			t.Fatalf("the harness's serve never came up\n%s", out.String())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
