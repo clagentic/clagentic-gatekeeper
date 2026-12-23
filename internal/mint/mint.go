@@ -54,9 +54,8 @@ type RoleBinding struct {
 
 	// MinGrade is the lowest assertion grade that may mint this role:
 	// "workload" or "harness". Empty means "harness", which every valid
-	// assertion meets. It applies only to identities resolved from an
-	// Identity Assertion or from the configured provider (grade harness); a
-	// sidecar or OS-user identity has no grade and min_grade does not apply.
+	// assertion meets. It applies to identities resolved from an Identity
+	// Assertion or from the configured provider (grade harness).
 	MinGrade string
 
 	// AppSlug is the expected GitHub App slug this role's broker-resolved
@@ -161,32 +160,10 @@ type Service struct {
 	Bindings map[string]RoleBinding // role name -> broker paths + verification config
 
 	// AttestationResolver resolves the ATTESTED invoking identity
-	// (internal/attestation) for the entitlement check, for an invocation
-	// whose Domain applies no additional MISS constraint (attestation.
-	// DomainLocal semantics). Required: Mint fails closed with no broker
-	// reads and no token minted if both this and DomainResolver are nil,
-	// since no resolver at all means no identity can ever be attested.
-	//
-	// Deprecated in favor of DomainResolver + Domain for any caller that can
-	// distinguish a per-spawn-expected invocation (attestation.
-	// DomainLocalSubagent) from a lead/director session with none by design
-	// (attestation.DomainLocal) — see lr-2a8653. Retained so an existing
-	// caller that only ever sets AttestationResolver keeps compiling and
-	// behaving exactly as before: when DomainResolver is nil, Mint wraps
-	// AttestationResolver in a DomainResolver whose Chain is
-	// AttestationResolver itself, which is behaviorally identical to calling
-	// AttestationResolver.Resolve directly for DomainLocal.
+	// (internal/attestation) for the entitlement check. Required: Mint fails
+	// closed with no broker reads and no token minted if it is nil, since no
+	// resolver means no identity can ever be attested.
 	AttestationResolver *attestation.Resolver
-
-	// DomainResolver resolves the ATTESTED invoking identity via the
-	// domain-aware MISS policy (internal/attestation.DomainResolver,
-	// lr-2ca216/lr-2a8653): a per-spawn attestation MISS on an invocation
-	// whose Domain is DomainA2A or DomainLocalSubagent fails closed rather
-	// than falling through to a lower-priority provider such as the session
-	// sidecar, while DomainLocal preserves today's session-sidecar fallback
-	// for a lead/director session with no per-spawn source by design
-	// (lr-86779f). When set, this takes precedence over AttestationResolver.
-	DomainResolver *attestation.DomainResolver
 
 	// Renderer translates a role's permission set into the provider's expected
 	// format. When nil, roles.DefaultGitHubRenderer is used, which preserves
@@ -238,42 +215,24 @@ type Result struct {
 	Identity attestation.Identity
 }
 
-// Mint is MintForDomain scoped to attestation.DomainLocal — the default mint
-// domain for an invocation with no per-spawn attestation expectation of its
-// own (e.g. a lead/director session, lr-86779f). Existing callers that only
-// need today's behavior (a per-spawn MISS falls through to the session
-// sidecar exactly as before) keep using this method unchanged.
-func (s *Service) Mint(ctx context.Context, roleName string, repos []string) (githubapp.Token, error) {
-	return s.MintForDomain(ctx, attestation.DomainLocal, roleName, repos)
-}
-
-// MintForDomain resolves the attested invoking identity under domain's MISS
-// policy, verifies it is entitled to mint roleName, reads the role's App
-// credentials from the broker, verifies the resolved App's slug matches the
-// role's configured binding, and returns a short-lived installation token
-// narrowed to the role's permissions and the requested repositories. The App
-// private key never leaves this call.
-//
-// domain selects the attestation.DomainResolver MISS policy applied to this
-// invocation (lr-2a8653): pass attestation.DomainLocalSubagent for a spawned
-// subagent invocation that expects its own per-spawn attestation source, so
-// a per-spawn MISS fails closed rather than silently resolving to the
-// PARENT session's identity via the session sidecar — the confused-deputy
-// class this method exists to close. Pass attestation.DomainLocal (or use
-// Mint) for an invocation with no per-spawn source by design.
+// Mint resolves the attested invoking identity, verifies it is entitled to mint
+// roleName, reads the role's App credentials from the broker, verifies the
+// resolved App's slug matches the role's configured binding, and returns a
+// short-lived installation token narrowed to the role's permissions and the
+// requested repositories. The App private key never leaves this call.
 //
 // Every failure mode here is fail-closed: an unresolvable identity, an
 // identity not entitled to the role, or a missing/mismatched App-slug
 // binding all return an error with no token minted.
-func (s *Service) MintForDomain(ctx context.Context, domain attestation.Domain, roleName string, repos []string) (githubapp.Token, error) {
-	return s.mintForDomain(ctx, domain, roleName, repos, nil)
+func (s *Service) Mint(ctx context.Context, roleName string, repos []string) (githubapp.Token, error) {
+	return s.mint(ctx, roleName, repos, nil)
 }
 
-// MintAttributed is MintForDomain that also returns the identity the token was
-// minted for, so a caller can report who and at which grade.
-func (s *Service) MintAttributed(ctx context.Context, domain attestation.Domain, roleName string, repos []string) (Result, error) {
+// MintAttributed is Mint that also returns the identity the token was minted
+// for, so a caller can report who and at which grade.
+func (s *Service) MintAttributed(ctx context.Context, roleName string, repos []string) (Result, error) {
 	var res Result
-	token, err := s.mintForDomain(ctx, domain, roleName, repos, &res.Identity)
+	token, err := s.mint(ctx, roleName, repos, &res.Identity)
 	if err != nil {
 		return Result{}, err
 	}
@@ -281,12 +240,11 @@ func (s *Service) MintAttributed(ctx context.Context, domain attestation.Domain,
 	return res, nil
 }
 
-// mintForDomain is the shared body. When resolved is non-nil it receives the
-// attested identity as soon as one resolves, whether or not the mint then
-// succeeds.
-func (s *Service) mintForDomain(ctx context.Context, domain attestation.Domain, roleName string, repos []string, resolved *attestation.Identity) (githubapp.Token, error) {
+// mint is the shared body. When resolved is non-nil it receives the attested
+// identity as soon as one resolves, whether or not the mint then succeeds.
+func (s *Service) mint(ctx context.Context, roleName string, repos []string, resolved *attestation.Identity) (githubapp.Token, error) {
 	var tr trace
-	token, err := s.mintCore(ctx, domain, roleName, repos, resolved, &tr)
+	token, err := s.mintCore(ctx, roleName, repos, resolved, &tr)
 	if s.Record != nil {
 		rec := s.buildRecord(roleName, repos, &tr, token, err)
 		if err != nil && deadline.Expired(ctx, err) {
@@ -300,7 +258,7 @@ func (s *Service) mintForDomain(ctx context.Context, domain attestation.Domain, 
 
 // mintCore is the mint itself. It notes in tr what a record needs as soon as it
 // is known, so a refusal part-way through still records how far it got.
-func (s *Service) mintCore(ctx context.Context, domain attestation.Domain, roleName string, repos []string, resolved *attestation.Identity, tr *trace) (githubapp.Token, error) {
+func (s *Service) mintCore(ctx context.Context, roleName string, repos []string, resolved *attestation.Identity, tr *trace) (githubapp.Token, error) {
 	role, err := s.Roles.Resolve(roleName)
 	if err != nil {
 		return githubapp.Token{}, categorize(mintrecord.CategoryConfig, err)
@@ -313,24 +271,11 @@ func (s *Service) mintCore(ctx context.Context, domain attestation.Domain, roleN
 
 	// Gap 1: entitlement — attested identity -> role. Resolved and checked
 	// before any broker read, so an unentitled caller never touches secrets.
-	//
-	// DomainResolver takes precedence when set (lr-2a8653): it applies
-	// domain's MISS policy, which for DomainLocalSubagent/DomainA2A refuses
-	// rather than falling through to a lower-priority provider such as the
-	// session sidecar on a per-spawn MISS. A caller that only ever sets the
-	// legacy AttestationResolver keeps its exact prior behavior — resolved
-	// via the shared chain with no domain constraint, regardless of domain —
-	// since it never gets a DomainLocalSubagent-capable resolver in the
-	// first place.
-	domainResolver := s.DomainResolver
-	if domainResolver == nil {
-		if s.AttestationResolver == nil {
-			return githubapp.Token{}, categorize(mintrecord.CategoryConfig, fmt.Errorf("mint role %q: no attestation resolver configured; cannot verify entitlement", roleName))
-		}
-		domainResolver = &attestation.DomainResolver{Chain: s.AttestationResolver}
+	if s.AttestationResolver == nil {
+		return githubapp.Token{}, categorize(mintrecord.CategoryConfig, fmt.Errorf("mint role %q: no attestation resolver configured; cannot verify entitlement", roleName))
 	}
 	endPhase := deadline.Begin(ctx, "attestation")
-	identity, err := domainResolver.Resolve(ctx, domain)
+	identity, err := s.AttestationResolver.Resolve(ctx)
 	endPhase()
 	if err != nil {
 		return githubapp.Token{}, categorize(mintrecord.CategoryEntitlement, fmt.Errorf("mint role %q: resolve attested identity: %w", roleName, err))

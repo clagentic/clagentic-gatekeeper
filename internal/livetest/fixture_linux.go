@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -30,11 +29,6 @@ const (
 	stubRoleID      = "example-role-id"
 	stubSecretID    = "example-secret-id"
 	stubClientToken = "example-client-token"
-
-	// callerIdentity is the subject the sidecar file names.
-	callerIdentity = "example-caller"
-	sidecarSession = "s1"
-	sidecarEnvVar  = "LIVETEST_SESSION"
 )
 
 // mintRoles are the roles every fixture binds, so one config serves every caller.
@@ -143,38 +137,17 @@ const (
 	brokerOpenBao brokerKind = "openbao"
 )
 
-// osUserMode is how a fixture's config treats attestation.allow_os_user.
-type osUserMode int
-
-const (
-	// osUserDefault writes no allow_os_user key.
-	osUserDefault osUserMode = iota
-	// osUserOff writes allow_os_user: false.
-	osUserOff
-	// osUserOn writes allow_os_user: true and entitles the user running the
-	// harness, so the OS-user provider's answer can mint.
-	osUserOn
-)
-
 // fixtureSpec says what deployment to build.
 type fixtureSpec struct {
 	// assertion trusts this run's issuer for identity assertions.
 	assertion bool
-	// sidecar adds a session sidecar naming callerIdentity, with the variable
-	// that selects it set in the fixture's environment.
-	sidecar bool
-	// osUser says how the deprecated OS-user provider is configured. The zero
-	// value writes no allow_os_user key, which is the default: the provider is
-	// not appended.
-	osUser osUserMode
-	broker brokerKind
+	broker    brokerKind
 	// cwdConfig writes the config as config.yaml in a working directory of its
 	// own, for a caller that passes no --config.
 	cwdConfig bool
 	// configured adds attestation.configured of type env, reading the subject,
 	// instance and session ids from the configuredVar* variables, and entitles
-	// configuredSubject alone: a sidecar added with it names an identity no
-	// role entitles, so a mint that read it would be refused.
+	// configuredSubject alone.
 	configured bool
 	// minGrade is written as every role's min_grade when set.
 	minGrade string
@@ -197,16 +170,6 @@ type callerFixture struct {
 }
 
 func (f *callerFixture) close() { f.stub.srv.Close() }
-
-// currentUserName is the OS user the mint process will resolve to: it runs as
-// the same user as the harness.
-func currentUserName() (string, error) {
-	u, err := user.Current()
-	if err != nil || u.Username == "" {
-		return "", skipf("the harness cannot tell which OS user it runs as")
-	}
-	return u.Username, nil
-}
 
 func (e *Env) newCallerFixture(spec fixtureSpec) (*callerFixture, error) {
 	dir, err := os.MkdirTemp(e.Dir, "caller-")
@@ -255,16 +218,6 @@ func (e *Env) newCallerFixture(spec fixtureSpec) (*callerFixture, error) {
 	var entitled []string
 	if spec.configured {
 		entitled = append(entitled, configuredSubject)
-	} else if spec.sidecar {
-		entitled = append(entitled, callerIdentity)
-	}
-	if spec.osUser == osUserOn {
-		name, err := currentUserName()
-		if err != nil {
-			stub.srv.Close()
-			return nil, err
-		}
-		entitled = append(entitled, name)
 	}
 
 	var cfg strings.Builder
@@ -287,12 +240,6 @@ func (e *Env) newCallerFixture(spec fixtureSpec) (*callerFixture, error) {
 		}
 	}
 	cfg.WriteString("attestation:\n")
-	switch spec.osUser {
-	case osUserOff:
-		cfg.WriteString("  allow_os_user: false\n")
-	case osUserOn:
-		cfg.WriteString("  allow_os_user: true\n")
-	}
 	if spec.configured {
 		fmt.Fprintf(&cfg, "  configured:\n    type: env\n    source: %s\n    agent_id_source: %s\n    session_id_source: %s\n",
 			configuredVarSubject, configuredVarInstance, configuredVarSession)
@@ -300,20 +247,6 @@ func (e *Env) newCallerFixture(spec fixtureSpec) (*callerFixture, error) {
 	if spec.assertion {
 		fmt.Fprintf(&cfg, "  assertion:\n    issuers:\n      - iss: unix://%s\n        jwks: %s\n", e.Sock, e.JWKSFile)
 	}
-	if spec.sidecar {
-		sidecar := filepath.Join(dir, "sidecar")
-		if err := os.Mkdir(sidecar, 0o700); err != nil {
-			stub.srv.Close()
-			return nil, err
-		}
-		if err := writeOwnerOnly(filepath.Join(sidecar, "id-"+sidecarSession), []byte(callerIdentity+"\n")); err != nil {
-			stub.srv.Close()
-			return nil, err
-		}
-		fmt.Fprintf(&cfg, "  sidecar:\n    dir: %q\n    file_prefix: id-\n    session_id_env: %s\n", sidecar, sidecarEnvVar)
-		env = append(env, sidecarEnvVar+"="+sidecarSession)
-	}
-
 	f := &callerFixture{env: env, stub: stub}
 	if spec.cwdConfig {
 		f.cwd = filepath.Join(dir, "cwd")

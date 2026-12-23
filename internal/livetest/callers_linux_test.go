@@ -54,37 +54,31 @@ func TestMintedChecksRefuseDriftedOutput(t *testing.T) {
 	withID := `{"token":"` + mintToken + `","expires_at":"2099-01-01T00:00:00Z","app_slug":"example-app","identity":{"subject":"agent:` + defBuilder + `","source":"assertion","grade":"workload"}}` + "\n"
 
 	good := []struct {
-		name      string
-		form      callerForm
-		res       procResult
-		assertion bool
+		name string
+		form callerForm
+		res  procResult
 	}{
-		{"bare", bare, procResult{Stdout: mintToken + "\n"}, false},
-		{"bare with assertion", bare, procResult{Stdout: mintToken + "\n", Stderr: audit}, true},
-		{"json", structured, procResult{Stdout: okJSON}, false},
-		{"json with assertion", structured, procResult{Stdout: withID, Stderr: audit}, true},
+		{"bare", bare, procResult{Stdout: mintToken + "\n", Stderr: audit}},
+		{"json", structured, procResult{Stdout: withID, Stderr: audit}},
 	}
 	for _, c := range good {
-		if err := checkMinted(c.form, c.res, c.assertion, defBuilder); err != nil {
+		if err := checkMinted(c.form, c.res, defBuilder); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
 
 	bad := []struct {
-		name      string
-		form      callerForm
-		res       procResult
-		assertion bool
+		name string
+		form callerForm
+		res  procResult
 	}{
-		{"bare output with extra line", bare, procResult{Stdout: mintToken + "\nextra\n"}, false},
-		{"stderr noise with no assertion configured", bare, procResult{Stdout: mintToken + "\n", Stderr: "warning\n"}, false},
-		{"identity printed with no assertion configured", structured, procResult{Stdout: withID}, false},
-		{"assertion configured but not audited", bare, procResult{Stdout: mintToken + "\n"}, true},
-		{"assertion configured, identity missing from json", structured, procResult{Stdout: okJSON, Stderr: audit}, true},
-		{"non-zero exit", bare, procResult{Code: 1, Stderr: "boom"}, false},
+		{"bare output with extra line", bare, procResult{Stdout: mintToken + "\nextra\n", Stderr: audit}},
+		{"not audited", bare, procResult{Stdout: mintToken + "\n"}},
+		{"identity missing from json", structured, procResult{Stdout: okJSON, Stderr: audit}},
+		{"non-zero exit", bare, procResult{Code: 1, Stderr: "boom"}},
 	}
 	for _, c := range bad {
-		if err := checkMinted(c.form, c.res, c.assertion, defBuilder); err == nil {
+		if err := checkMinted(c.form, c.res, defBuilder); err == nil {
 			t.Errorf("%s: accepted", c.name)
 		}
 	}

@@ -422,10 +422,11 @@ func applyInstall(host installHost, changes []installChange, backupDir string, n
 			e.Mode = uint32(st.Mode().Perm())
 			e.SHABefore = sha256Hex([]byte(c.before))
 			e.Backup = filepath.Join(backupDir, fmt.Sprintf("%d-%s", i, filepath.Base(c.path)))
-			if err := os.WriteFile(e.Backup, []byte(c.before), 0o600); err != nil {
+			f, err := os.OpenFile(e.Backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
 				return "", err
 			}
-			if err := os.Chmod(e.Backup, st.Mode().Perm()); err != nil {
+			if err := writeSynced(f, []byte(c.before), st.Mode().Perm(), nil); err != nil {
 				return "", err
 			}
 		} else if _, err := os.Stat(filepath.Dir(c.path)); errors.Is(err, fs.ErrNotExist) {
@@ -581,6 +582,13 @@ func (h osInstallHost) DaemonReload() error {
 }
 
 func (osInstallHost) WriteAtomic(path string, data []byte, mode os.FileMode) (err error) {
+	// A file being replaced keeps its own mode and owner.
+	var replaced os.FileInfo
+	if old, serr := os.Stat(path); serr == nil {
+		mode, replaced = old.Mode().Perm(), old
+	} else if !errors.Is(serr, fs.ErrNotExist) {
+		return serr
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-")
 	if err != nil {
 		return err
@@ -590,22 +598,7 @@ func (osInstallHost) WriteAtomic(path string, data []byte, mode os.FileMode) (er
 			os.Remove(tmp.Name())
 		}
 	}()
-	if _, err = tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	if old, serr := os.Stat(path); serr == nil {
-		mode = old.Mode().Perm()
-		if err = keepOwner(tmp.Name(), old); err != nil {
-			return err
-		}
-	} else if !errors.Is(serr, fs.ErrNotExist) {
-		return serr
-	}
-	if err = os.Chmod(tmp.Name(), mode); err != nil {
+	if err = writeSynced(tmp, data, mode, replaced); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)

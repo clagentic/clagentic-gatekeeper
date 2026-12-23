@@ -18,6 +18,32 @@ import (
 	"time"
 )
 
+// The built binary migrates a config its own loader refuses, and then mints on
+// the result for a caller attestation.configured resolves.
+func TestConfigMigrateThenMintThroughTheBuiltBinary(t *testing.T) {
+	f := newAssertionFixture(t)
+	bin := buildGatekeeper(t)
+	p := writeTempConfig(t, deployedShape(f.srv.URL, f.jwks, filepath.Join(t.TempDir(), "mints.jsonl"), deployedShapeHead, formerSidecarsBlock, deployedShapeTail))
+	t.Setenv("CLAGENTIC_IDENTITY_DIR", "")
+	t.Setenv("EXAMPLE_SUBJECT", "example-caller")
+	run := func(args ...string) (string, error) {
+		out, err := exec.Command(bin, args...).CombinedOutput()
+		return string(out), err
+	}
+	mint := []string{"mint", "--role", "builder", "--config", p, "--json"}
+
+	if out, err := run(mint...); err == nil || !strings.Contains(out, "gatekeeper config migrate --config "+p) {
+		t.Fatalf("mint on the unmigrated config: %v, want a refusal naming the migrate command\n%s", err, out)
+	}
+	if out, err := run("config", "migrate", "--config", p); err != nil {
+		t.Fatalf("config migrate: %v\n%s", err, out)
+	}
+	out, err := run(mint...)
+	if err != nil || !strings.Contains(out, `"subject":"example-caller"`) || !strings.Contains(out, `"source":"configured"`) {
+		t.Fatalf("mint on the migrated config: %v\n%s", err, out)
+	}
+}
+
 // buildGatekeeper compiles the real binary: the hooks are separate processes,
 // and the issuer attests them by their executable and parent chain, so only a
 // built binary exercises the binding that matters.

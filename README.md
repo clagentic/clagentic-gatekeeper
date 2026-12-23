@@ -100,50 +100,34 @@ Gatekeeper's.
 ## Attestation substrate for agent-to-agent (A2A) callers
 
 Gatekeeper's attestation layer (`internal/attestation`) resolves *who is
-asking* before anything is minted (see [`docs/SETUP.md`](docs/SETUP.md)).
-Two additions extend that substrate for a remote-facing, agent-to-agent
-caller — a caller whose minted credential crosses a trust boundary to a
-peer, rather than being used purely locally:
+asking* before anything is minted (see [`docs/SETUP.md`](docs/SETUP.md)): an
+Identity Assertion when `attestation.assertion` is configured, then
+`attestation.configured`. A caller neither identifies is refused. The sidecar
+and OS-user providers of earlier releases are removed; a config that still names
+`attestation.sidecar`, `attestation.sidecars` or `attestation.allow_os_user` is
+refused at load. `gatekeeper config migrate --config <path>` removes them from an
+existing config; run it before installing the new build (see
+[`docs/SETUP.md`](docs/SETUP.md#migrating-off-the-sidecar-and-os-user-providers)).
 
-- **Structured sidecar records** (`attestation.sidecars[].identity_field`):
-  a sidecar entry can opt into parsing its file as a structured (JSON or
-  YAML) record and reading a named field as the attested identity, instead
-  of treating the whole file as the identity string. The rest of the
-  record — a parent-session id, a spawn id, a generic caller-type
-  classification, a spawn timestamp — is captured for cross-attribution
-  and audit whenever present. A structured record that is present but
-  malformed (unparseable, or missing/empty/non-string in the named field)
-  is a hard, fail-closed error naming the field — never treated as "no
-  identity."
-- **Domain-aware fail-closed MISS**: for a remote-facing (A2A) mint
-  request, a per-spawn attestation miss now refuses outright rather than
-  falling through to a session-scoped identity — closing a
-  confused-deputy path where a spawn with no attestation of its own would
-  otherwise mint a peer-facing credential under its parent's (higher-trust)
-  identity. Local GitHub/reader mints are unaffected: a per-spawn miss
-  still falls through to the session sidecar exactly as before, since a
-  long-lived lead session legitimately has no per-spawn sidecar of its
-  own.
+A remote-facing, agent-to-agent caller — a caller whose minted credential
+crosses a trust boundary to a peer, rather than being used purely locally — is
+held to a stricter rule: `gatekeeper mint-a2a` accepts an Identity Assertion
+only, and refuses with a named assertion-required error when none was
+delivered.
 
 **What this repository ships today:** the full A2A mint path —
-`gatekeeper mint-a2a`. The attestation substrate (structured-record parsing,
-the attribution fields it carries, and the domain-aware resolution policy,
-`internal/attestation.DomainResolver`) feeds a config-driven entitlement gate
-(`internal/a2apolicy`, `a2a_mapping`) which, once permitted, brokers issuance
-of a peer-facing OIDC token through OpenBao (`internal/a2atoken` /
-`internal/a2amint`, `a2a_provider`): gatekeeper signs a short-lived
-assertion with its own key and exchanges it at OpenBao's JWT auth mount —
-OpenBao alone signs the returned token. See
+`gatekeeper mint-a2a`. The delivered assertion feeds a config-driven
+entitlement gate (`internal/a2apolicy`, `a2a_mapping`) which, once permitted
+and with the mapped A2A role in the assertion's `roles` list,
+brokers issuance of a peer-facing OIDC token through OpenBao
+(`internal/a2atoken` / `internal/a2amint`, `a2a_provider`): gatekeeper signs a
+short-lived assertion with its own key and exchanges it at OpenBao's JWT auth
+mount — OpenBao alone signs the returned token. See
 [`docs/SETUP.md`](docs/SETUP.md#a2a-token-flow-from-attested-spawn-to-a-peer-validated-wire-jwt)
 for the full attested-spawn -> PDP -> OpenBao-issuance -> wire-JWT ->
-peer-validation walkthrough,
-[`docs/SETUP.md`](docs/SETUP.md#the-a2a-caller-attestation-contract-required-fields)
-for the published required-fields contract a sidecar producer implements,
-and [`docs/SIDECAR-READ-CONTRACT.md`](docs/SIDECAR-READ-CONTRACT.md) for
-the generalized, tool-agnostic read-contract sections this substrate
-follows. This command is additive and off by default: a deployment that
-never sets `a2a_provider` in `config.yaml` sees byte-identical behavior on
-the existing GitHub-domain `gatekeeper mint` path.
+peer-validation walkthrough. This command is additive and off by default: a
+deployment that never sets `a2a_provider` in `config.yaml` sees byte-identical
+behavior on the existing GitHub-domain `gatekeeper mint` path.
 
 ## Usage
 
@@ -177,9 +161,10 @@ Settable keys: `attestation.configured.{type,source,agent_id_source,session_id_s
 
 ```bash
 # Mint a peer-facing OIDC token for an attested A2A caller, scoped to one
-# peer audience. Requires attestation.sidecars, a2a_mapping, and
-# a2a_provider all configured — see docs/SETUP.md's "A2A token flow"
-# section for the full walkthrough.
+# peer audience. Requires a delivered Identity Assertion
+# (attestation.assertion configured), a2a_mapping, and a2a_provider all
+# configured — see docs/SETUP.md's "A2A token flow" section for the full
+# walkthrough.
 gatekeeper mint-a2a --audience peer-project-x
 
 # Returns a short-lived, OpenBao-issued OIDC token on stdout, whose "sub"

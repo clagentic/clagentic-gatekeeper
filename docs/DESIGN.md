@@ -33,64 +33,12 @@ internal/githubapp/    GitHub App JWT signing + installation-token exchange.
                        with narrowed `permissions` + `repositories`. Returns token+expiry.
 
 internal/attestation/  Resolves the ATTESTED invoking identity via a fixed-order
-                       provider chain (configured -> sidecar -> built-in
-                       fallback). Pure resolution, no policy — mint decides
-                       what an identity is allowed to do. The sidecar layer's
-                       read contract (spawn-scoped vs. session-scoped
-                       classes, resolution order, fail-closed miss handling,
-                       symlink hard-fail) is specified generically in
-                       docs/SIDECAR-READ-CONTRACT.md, with this package's own
-                       config and implementation cited there as the worked
-                       example.
-
-                       Two lr-f1bfe8/lr-2ca216 additions live in their own
-                       files, kept separate from the sidecar read path and
-                       the shared chain per this package's one-concern-per-
-                       file rule:
-
-                         structured_sidecar.go  Parses a structured (JSON or
-                                                YAML) sidecar record and
-                                                selects a named field
-                                                (SidecarConfig.IdentityField)
-                                                as Identity.Subject, carrying
-                                                the rest of the recognized
-                                                record (parent_session_id,
-                                                spawn_id, agent_type,
-                                                spawned_at) onto Identity for
-                                                attribution/audit. Unset
-                                                IdentityField is unchanged
-                                                whole-file behavior.
-
-                         domain_policy.go       DomainResolver: a per-MINT-
-                                                DOMAIN MISS policy layered on
-                                                top of the shared Resolver,
-                                                not a change to it. DomainLocal
-                                                is today's behavior unmodified
-                                                (a per-spawn miss falls
-                                                through to the session
-                                                sidecar, lr-86779f). DomainA2A
-                                                requires a per-spawn-scoped
-                                                Resolver to resolve and fails
-                                                closed (ErrPerSpawnRequired)
-                                                rather than falling through —
-                                                this is attestation substrate
-                                                for the A2A epic (lr-a850d0);
-                                                no A2A mint caller invokes it
-                                                yet.
-
-                         contract.go            RequiredIdentityContractFields
-                                                (lr-a850d0): the single
-                                                canonical Go-level list of the
-                                                OPTIONAL attribution field
-                                                names published by
-                                                docs/A2A-ATTESTATION-CONTRACT.md,
-                                                mirroring the constants
-                                                structured_sidecar.go's parser
-                                                already uses. No new parsing
-                                                behavior — a published,
-                                                mechanically-checkable
-                                                reference for that contract's
-                                                consumers.
+                       provider chain (assertion, when configured, then the
+                       configured provider). Pure resolution, no policy — mint
+                       decides what an identity is allowed to do. A caller
+                       neither provider identifies is refused with
+                       ErrNoIdentity; there is no OS-user or identity-file
+                       fallback.
 
 internal/mint/         Orchestration. Ties attestation + roles + broker +
                        githubapp together:
@@ -154,13 +102,12 @@ internal/a2atoken/     A2A issuance mechanics (lr-890fae) — the B3
 internal/a2amint/      A2A orchestration (lr-890fae) — mirrors
                        internal/mint's shape for the GitHub domain, but for
                        the A2A/remote-facing mint domain:
-                         1. attestation.DomainResolver.Resolve(ctx,
-                            attestation.DomainA2A) -> attested caller
-                            identity. A per-spawn attestation MISS refuses
-                            outright (ErrPerSpawnRequired) — never falls
-                            through to a lower-priority provider such as the
-                            session sidecar, closing the confused-deputy
-                            path a remote-facing mint cannot tolerate.
+                         1. The assertion provider resolves the attested
+                            caller identity. No delivered assertion refuses
+                            outright (ErrAssertionRequired) — never falls
+                            through to another provider, since a
+                            remote-facing mint cannot tolerate a
+                            substituted identity.
                          2. a2apolicy.Policy.Check(identity, audience) ->
                             permitted role, or a fail-closed *DeniedError.
                          3. broker.Get(assertion_private_key_path) -> read
@@ -173,7 +120,7 @@ internal/a2amint/      A2A orchestration (lr-890fae) — mirrors
                        outcome, permitted or refused, is reported to an
                        injected AuditFunc: gatekeeper's OWN audit record of
                        the mint decision (caller identity, resolved role,
-                       requested audience, parent session id). The
+                       requested audience). The
                        peer-facing token itself carries only a native "sub"
                        claim and a TTL bound — OpenBao's identity/oidc role
                        template cannot carry the additional claims today

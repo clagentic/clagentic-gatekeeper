@@ -79,7 +79,7 @@ func (f *assertionFixture) config(attestationBlock, builderExtra, mergerExtra st
 }
 
 func (f *assertionFixture) assertionBlock() string {
-	return "attestation:\n  allow_os_user: false\n  assertion:\n    issuers:\n      - iss: " + assertionTestIss + "\n        jwks: " + f.jwks + "\n"
+	return "attestation:\n  assertion:\n    issuers:\n      - iss: " + assertionTestIss + "\n        jwks: " + f.jwks + "\n"
 }
 
 // deliver writes a signed assertion into a fresh delivery directory and points
@@ -95,7 +95,7 @@ func (f *assertionFixture) deliver(grade string, roleNames ...string) {
 	}
 	now := time.Now().Unix()
 	claims := map[string]any{
-		"iss": assertionTestIss, "sub": "human:example-user", "act": map[string]any{"sub": "agent:example-builder"},
+		"iss": assertionTestIss, "sub": "human:example-user", "act": map[string]any{"sub": a2aSubject},
 		"roles": roleNames, "grade": grade, "rt": map[string]any{"id": "example-runtime", "version": "1.0.0"},
 		"sid": "sess-1", "origin": "agent", "dir": dir,
 		"iat": now - 60, "exp": now + 3600, "jti": "jti-1", "cia": 1,
@@ -156,10 +156,10 @@ func TestRunMintAssertionBuilderMintsAndAuditsSubjectAndGrade(t *testing.T) {
 	if got.Token != "ghs_assertion_test" || got.AppSlug != "slug-builder" {
 		t.Errorf("token/app_slug = %q/%q", got.Token, got.AppSlug)
 	}
-	if got.Identity.Subject != "agent:example-builder" || got.Identity.Source != "assertion" || got.Identity.Grade != "harness" {
+	if got.Identity.Subject != a2aSubject || got.Identity.Source != "assertion" || got.Identity.Grade != "harness" {
 		t.Errorf("identity = %+v", got.Identity)
 	}
-	if !strings.Contains(stderr, "mint audit:") || !strings.Contains(stderr, `subject="agent:example-builder"`) || !strings.Contains(stderr, `grade="harness"`) {
+	if !strings.Contains(stderr, "mint audit:") || !strings.Contains(stderr, `subject="`+a2aSubject+`"`) || !strings.Contains(stderr, `grade="harness"`) {
 		t.Errorf("audit line missing subject and grade: %q", stderr)
 	}
 }
@@ -290,38 +290,79 @@ func TestRunMintAssertionConfiguredButNotDeliveredFallsToConfigured(t *testing.T
 	}
 }
 
-// The OS-user provider is off by default; only the deprecated opt-in
-// allow_os_user: true appends it, and it says so on stderr when it answers.
-func TestRunMintOSUserProviderOffByDefaultAndWarnsUnderOptIn(t *testing.T) {
+// With no assertion delivered and no configured source, mint refuses with no
+// identity before any broker read. It never answers with the OS user, even when
+// the role entitles it.
+func TestRunMintNoIdentityRefusesNeverOSUser(t *testing.T) {
 	f := newAssertionFixture(t)
 	os.Unsetenv("CLAGENTIC_IDENTITY_DIR")
-
-	// Entitle whoever the OS says is running, so only the provider differs.
-	who := currentOSUser(t)
-	entitled := "    entitled_identities:\n      - " + who + "\n"
+	entitled := "    entitled_identities:\n      - " + currentOSUser(t) + "\n"
 
 	for name, block := range map[string]string{
-		"unset": "",
-		"false": "attestation:\n  allow_os_user: false\n",
+		"nothing configured":      "",
+		"assertion not delivered": f.assertionBlock(),
 	} {
 		path := writeTempConfig(t, f.config(block, entitled, ""))
 		var err error
 		captureStderr(t, func() { err = runMint([]string{"--role", "builder", "--config", path}) })
-		if err == nil || !strings.Contains(err.Error(), "no identity available") {
-			t.Fatalf("allow_os_user %s: got %v, want no identity", name, err)
+		if err == nil || !strings.Contains(err.Error(), "resolve attested identity") || !strings.Contains(err.Error(), "no identity available") {
+			t.Fatalf("%s: got %v, want a refusal for no identity", name, err)
 		}
 	}
+}
 
-	on := writeTempConfig(t, f.config("attestation:\n  allow_os_user: true\n", entitled, ""))
-	var stdout string
-	stderr := captureStderr(t, func() {
-		stdout = captureStdout(t, func() {
-			if err := runMint([]string{"--role", "builder", "--config", on}); err != nil {
-				t.Fatalf("runMint with allow_os_user true: %v", err)
+// A configured env identity is the one used whether or not a variable a former
+// harness set to mark a subagent is present.
+func TestRunMintConfiguredIdentityIgnoresFormerSubagentVariable(t *testing.T) {
+	f := newAssertionFixture(t)
+	os.Unsetenv("CLAGENTIC_IDENTITY_DIR")
+	t.Setenv("GK_ASSERT_CONFIGURED_IDENTITY", "configured-caller")
+	att := "attestation:\n  configured:\n    type: env\n    source: GK_ASSERT_CONFIGURED_IDENTITY\n"
+	path := writeTempConfig(t, f.config(att, "    entitled_identities:\n      - configured-caller\n", ""))
+
+	const formerVar = "GK_ASSERT_FORMER_SUBAGENT_SESSION"
+	for _, c := range []struct {
+		name string
+		set  bool
+	}{
+		{"variable unset", false},
+		{"variable set", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Setenv records the outer value for restore; Unsetenv then removes it.
+			t.Setenv(formerVar, "s1")
+			if !c.set {
+				os.Unsetenv(formerVar)
+			}
+			var stdout string
+			stderr := captureStderr(t, func() {
+				stdout = captureStdout(t, func() {
+					if err := runMint([]string{"--role", "builder", "--config", path, "--json"}); err != nil {
+						t.Fatalf("runMint: %v", err)
+					}
+				})
+			})
+			if !strings.Contains(stdout, `"subject":"configured-caller"`) || !strings.Contains(stderr, `source="configured"`) {
+				t.Errorf("stdout %q stderr %q, want the configured identity", stdout, stderr)
 			}
 		})
-	})
-	if stdout != "ghs_assertion_test\n" || !strings.Contains(stderr, "deprecated OS-user provider") {
-		t.Errorf("stdout %q stderr %q", stdout, stderr)
+	}
+}
+
+// A config that still names a removed attestation key refuses at the real mint
+// entry point, naming the key and the migration section, before any identity
+// is resolved.
+func TestRunMintRefusesRemovedAttestationKeys(t *testing.T) {
+	f := newAssertionFixture(t)
+	for name, block := range map[string]string{
+		"allow_os_user": "attestation:\n  allow_os_user: true\n",
+		"sidecar":       "attestation:\n  sidecar:\n    dir: example-dir\n    file_prefix: id-\n    session_id_env: GK_ASSERT_FORMER_SESSION\n",
+		"sidecars":      "attestation:\n  sidecars:\n    - dir: example-dir\n      file_prefix: id-\n      session_id_env: GK_ASSERT_FORMER_SESSION\n",
+	} {
+		path := writeTempConfig(t, f.config(block, "", ""))
+		err := runMint([]string{"--role", "builder", "--config", path})
+		if err == nil || !strings.Contains(err.Error(), "attestation."+name) || !strings.Contains(err.Error(), "Migrating off the sidecar and OS-user providers") {
+			t.Errorf("%s: got %v, want a refusal naming the key and the migration section", name, err)
+		}
 	}
 }

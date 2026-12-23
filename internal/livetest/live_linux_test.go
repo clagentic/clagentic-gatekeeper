@@ -148,7 +148,7 @@ func TestHostWithoutRuntimeSkipsRuntimeShapesAndPassesTheRest(t *testing.T) {
 	}
 	// Counted from the set Run itself runs, so no shape list can be left out.
 	wantRuntime := countPrefix((&Env{}).allShapes(), runtimePrefix)
-	if runtimeShapes != wantRuntime || summary["fail"] != 0 || summary["skip"] != wantRuntime || summary["pass"] < 50 {
+	if runtimeShapes != wantRuntime || summary["fail"] != 0 || summary["skip"] != wantRuntime || summary["pass"] < 40 {
 		t.Fatalf("runtime shapes %d (want %d), summary %v\n%s", runtimeShapes, wantRuntime, summary, out.String())
 	}
 	if left := leftovers(t, parent); len(left) != 0 {

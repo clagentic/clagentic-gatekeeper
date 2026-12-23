@@ -4,12 +4,7 @@
 # Every value here is deployment-specific. The code contains NO hardcoded
 # org names, hostnames, secret paths, or identities — they all come from here.
 #
-# config_schema_version: 2 — bumped by lr-f1bfe8/lr-2ca216, which add the
-# per-entry `identity_field` setting under attestation.sidecars (schema
-# addition, back-compat: omitting it preserves version-1 behavior exactly)
-# and the domain-aware fail-closed MISS semantics for an A2A-domain mint
-# request (a resolution-policy change, not a config-shape change — see
-# docs/SETUP.md and docs/SIDECAR-READ-CONTRACT.md).
+# config_schema_version: 2 is the shape this file is written against.
 #
 # Gatekeeper refuses a config_schema_version newer than the one it reads (2).
 # Leaving the key out is accepted.
@@ -59,12 +54,16 @@ token:
 # mint_phase_timing: true
 
 # Attestation-provider chain: resolves the ATTESTED invoking identity, in
-# order (0) identity assertion (when configured) -> (a) configured -> (b)
-# sidecar(s) -> (c) OS-user fallback (deprecated; appended only when
-# allow_os_user is true). All fields below are optional; a bare install with
-# nothing set here has no identity source, so a mint is refused until one is
-# configured. See internal/attestation for resolution order and the full
-# design rationale.
+# order (0) identity assertion (when configured) -> (a) configured. All fields
+# below are optional; a bare install with nothing set here has no identity
+# source, so a mint is refused until one is configured. See internal/attestation
+# for resolution order and the full design rationale.
+#
+# The keys attestation.sidecar, attestation.sidecars and
+# attestation.allow_os_user are removed: a config that carries one is refused at
+# load. `gatekeeper config migrate --config <path>` removes them; run it before
+# installing the new build. See docs/SETUP.md, "Migrating off the sidecar and
+# OS-user providers".
 attestation:
   # Layer (0), OPTIONAL: the Identity Assertion provider. When this section is
   # present, mint reads the assertion delivered through CLAGENTIC_IDENTITY_DIR
@@ -86,87 +85,21 @@ attestation:
   #     - iss: https://issuer.example
   #       jwks: /etc/gatekeeper/issuer-example-jwks.json
   #
-  # Deprecated opt-in to layer (c), the OS-user fallback. Unset means false:
-  # the provider is not appended and a caller no other layer identifies is
-  # refused. Set true only while a caller is not yet covered by layer (0), (a)
-  # or (b); each mint it answers logs a warning on stderr. The opt-in itself is
-  # removed in a later release.
-  # allow_os_user: true
   # Layer (a): a deployment's own identity source. type: "env" | "file".
-  # Leave type empty to disable this layer.
+  # Leave type empty to disable this layer. configured.source must be an
+  # absolute path when type is file; a relative one is refused at load.
   # With type env, an answer from this layer has grade harness, is checked
   # against the role's entitled_identities and min_grade, and is final: once
-  # the subject variable is set and non-empty, no sidecar or OS-user layer is
-  # read. agent_id_source and session_id_source (type env only; optional) name
-  # variables whose values are recorded as the instance id and session id; an
-  # empty or unset one is omitted. The names below are placeholders.
+  # the subject variable is set and non-empty, that identity is entitled or
+  # refused on its own. agent_id_source and session_id_source (type env only;
+  # optional) name variables whose values are recorded as the instance id and
+  # session id; an empty or unset one is omitted. The names below are
+  # placeholders.
   configured:
     type: ""
     source: ""
     # agent_id_source: EXAMPLE_INSTANCE_ID
     # session_id_source: EXAMPLE_SESSION_ID
-  # Layer (b): the crew-sidecar adapter(s). Each entry is ONE adapter
-  # behind the attestation interface, never assumed to exist — all three
-  # fields (dir, file_prefix, session_id_env) are required together to
-  # enable an entry; a partial entry is treated as disabled. dir must be an
-  # absolute path (so must configured.source when type is file); a relative
-  # one is refused at load. Entries are
-  # tried in the order listed; the first whose identity file is present
-  # for the current invocation wins.
-  #
-  # A single deployment commonly needs more than one sidecar namespace:
-  # one attesting the lead/session process, a different one attesting its
-  # spawned subagents. The example below shows both — a session-scoped
-  # namespace (crew-manifest's write-agent-sidecar.sh,
-  # /tmp/lore-agent-name-<session_id>, keyed on CLAUDE_CODE_SESSION_ID)
-  # and a per-spawn namespace (/tmp/spawn-<spawn_id>, keyed on
-  # MY_HARNESS_SPAWN_ID — a fictional example var; substitute your own
-  # harness's per-spawn env var name) — but nothing here hardcodes either
-  # plugin as a dependency; leave the list empty to disable this layer
-  # entirely.
-  #
-  # identity_field (lr-f1bfe8) is OPTIONAL and PER-ENTRY. Leave it unset (as
-  # in the first entry below) to keep the original whole-file behavior: the
-  # sidecar file's entire contents, trimmed of whitespace, become
-  # Identity.Subject. Set it (as in the second entry below) to instead
-  # treat the sidecar file as a STRUCTURED record (JSON or YAML) and read
-  # the named field as Identity.Subject. The remaining recognized
-  # attribution fields in a structured record — parent_session_id,
-  # spawn_id, agent_type, spawned_at — are captured onto the resolved
-  # Identity for cross-attribution/audit whenever present; none of them are
-  # required, and their absence never fails the read. A structured sidecar
-  # file that IS present but fails the contract (not parseable as JSON or
-  # YAML, or identity_field itself absent/empty/non-string) is a hard,
-  # fail-closed error naming the field — distinct from the file simply not
-  # existing, which stays the normal "this layer declines" miss.
-  sidecars:
-    # Whole-file namespace (identity_field unset): the file's entire
-    # contents are the attested Subject, exactly as before lr-f1bfe8.
-    - dir: /tmp
-      file_prefix: lore-agent-name-
-      session_id_env: CLAUDE_CODE_SESSION_ID
-    # Structured-record namespace (identity_field set): the sidecar file is
-    # a JSON or YAML object, e.g.
-    #   {"attested_name": "builder-agent", "parent_session_id": "session-1",
-    #    "spawn_id": "spawn-42", "agent_type": "builder",
-    #    "spawned_at": "2026-07-23T00:00:00Z"}
-    # `attested_name` (substitute your own field name) becomes
-    # Identity.Subject; the other four fields are captured for attribution
-    # when present. This is the substrate the A2A caller-attestation
-    # contract (docs/A2A-ATTESTATION-CONTRACT.md — the normative,
-    # standalone required-fields contract; docs/SIDECAR-READ-CONTRACT.md
-    # section 8/9 for the generalized read-mode mechanics) consumes for a
-    # remote-facing credential's required-fields contract.
-    - dir: /tmp
-      file_prefix: spawn-
-      session_id_env: MY_HARNESS_SPAWN_ID
-      identity_field: attested_name
-  # Deprecated: the legacy singular `sidecar:` block (dir/file_prefix/
-  # session_id_env) is still accepted for back-compat and, when fully
-  # configured, is tried before the `sidecars:` list above. New
-  # deployments should use `sidecars:` instead — it is the only way to
-  # configure more than one sidecar namespace. The legacy block does not
-  # support identity_field; use `sidecars:` for a structured-record entry.
 
 # Role definitions. Each role binds to one GitHub App and one permission set.
 #
@@ -240,7 +173,8 @@ roles:
     # Optional: the lowest Identity Assertion grade that may mint this role,
     # "workload" or "harness" (default). A workload assertion is attested by
     # something the process cannot forge; a harness assertion is what a host
-    # process reports. Applies only to identities that come from an assertion.
+    # process reports. Applies to identities from an assertion and from the
+    # configured provider (grade harness).
     # min_grade: workload
     app_slug: your-merger-app-slug
     app_slug_path: secret/gatekeeper/merger/app-slug
@@ -287,8 +221,8 @@ roles:
 # role -> App-slug-verified credential. `a2a_mapping:` (internal/a2apolicy)
 # governs a different, later mint domain: attested identity -> A2A caller
 # role -> permitted peer audience(s)/scope(s), for a mint whose token crosses
-# a trust boundary to a remote peer (see docs/A2A-ATTESTATION-CONTRACT.md and
-# internal/attestation/domain_policy.go's DomainA2A).
+# a trust boundary to a remote peer (see docs/identity-contract.md section 9;
+# `gatekeeper mint-a2a` accepts an Identity Assertion only).
 #
 # Omitting this stanza entirely means the A2A mapping is fully closed — no
 # identity is entitled to any A2A role or audience — and has ZERO effect on
@@ -306,6 +240,9 @@ roles:
 # from this map, or requesting an audience its role does not cover, is
 # refused fail-closed (internal/a2apolicy.DeniedError) naming the resolved
 # identity/role/audience — never a stale or guessed value.
+#
+# The mapping alone does not grant the role: the mapped A2A role must also be in
+# the delivered assertion's roles list, or `gatekeeper mint-a2a` refuses.
 #
 # ROSTER-AGNOSTIC EXAMPLE — invented names, generic role vocabulary; no
 # agent names appear here or in gatekeeper source. Substitute your own

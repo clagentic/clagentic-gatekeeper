@@ -290,9 +290,8 @@ func TestIssueNoAudienceClaim(t *testing.T) {
 	}
 }
 
-// TestIssueLoginFailureParsesOpenBaoErrorEnvelope covers the MILLER-
-// adjudicated F1 fix (lr-890fae comment #8): a login failure whose body
-// matches OpenBao's documented {"errors":[...]} envelope surfaces exactly
+// TestIssueLoginFailureParsesOpenBaoErrorEnvelope covers a review fix: a
+// login failure whose body matches OpenBao's documented {"errors":[...]} envelope surfaces exactly
 // those strings, joined, not the raw JSON bytes — the comment at this
 // file's top (originally :215-218) reasoning that OpenBao's OWN error
 // bodies carry no secrets is preserved and still applies here; this test
@@ -358,10 +357,9 @@ func TestIssueLoginFailureTruncatesNonOpenBaoBody(t *testing.T) {
 	}
 }
 
-// TestIssueLoginFailureTruncatesOversizedOpenBaoEnvelope covers the F1
-// class-completeness gap MILLER's adjudication (lr-890fae comment #11)
-// identified: parseOpenBaoErrors' PARSED-envelope branch
-// (strings.Join(envelope.Errors, "; ")) was returned with no bound at all —
+// TestIssueLoginFailureTruncatesOversizedOpenBaoEnvelope covers a
+// class-completeness gap a review found: parseOpenBaoErrors' PARSED-envelope
+// branch (strings.Join(envelope.Errors, "; ")) was returned with no bound at all —
 // only the raw-body FALLBACK branch was ever truncated. This test drives a
 // body that DOES match OpenBao's documented {"errors":[...]} shape but whose
 // joined strings exceed maxRawBodyExcerpt, asserting the parsed-envelope
@@ -407,7 +405,7 @@ func TestIssueLoginFailureTruncatesOversizedOpenBaoEnvelope(t *testing.T) {
 }
 
 // TestIssueLoginFailureCapsResponseBodyRead covers the second F1-class gap
-// MILLER's adjudication identified as WORSE than the truncation bug: neither
+// the same review rated WORSE than the truncation bug: neither
 // exchangeAssertion nor readOIDCToken ever bounded the io.ReadAll read
 // itself — the full body materialized in memory BEFORE either
 // parseOpenBaoErrors branch ran, so maxRawBodyExcerpt was never a memory

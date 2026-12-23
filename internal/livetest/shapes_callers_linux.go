@@ -10,12 +10,12 @@ import (
 )
 
 // This file holds one mint shape per caller of `gatekeeper mint` found by
-// searching the consumers, each in both configurations: with no assertion
-// configured (the output must be exactly what it was before the assertion
-// provider existed) and with the assertion provider configured and an assertion
-// delivered. A form is the caller's own argv (role, repository, config and
-// output flags), its identity source and its broker. Names are the forms'
-// own; the caller each stands for is listed in docs/LIVE-TEST.md.
+// searching the consumers, run with the assertion provider configured and an
+// assertion delivered, plus the shapes for a caller that identifies itself
+// through attestation.configured and for one that passes no identity at all. A
+// form is the caller's own argv (role, repository, config and output flags),
+// its identity source and its broker. Names are the forms' own; the caller each
+// stands for is listed in docs/LIVE-TEST.md.
 
 const callerRepo = "example/example-repo"
 
@@ -91,26 +91,13 @@ func callerForms() []callerForm {
 func (e *Env) callerShapes() []shape {
 	var out []shape
 	for _, f := range callerForms() {
-		for _, assertion := range []bool{false, true} {
-			out = append(out, shape{name: "mint-caller/" + f.id + "/" + configName(assertion), run: e.shapeCaller(f, assertion)})
-		}
+		out = append(out, shape{name: "mint-caller/" + f.id + "/" + configName(true), run: e.shapeCaller(f)})
 	}
 	out = append(out, shape{name: "mint-caller/configured-env-source", run: e.shapeConfiguredEnv})
-	// A daemon that passes no identity at all: only the OS-user provider can
-	// answer, and it is appended only under the explicit opt-in.
-	modes := []struct {
-		label string
-		mode  osUserMode
-	}{
-		{"default", osUserDefault},
-		{"explicit-false", osUserOff},
-		{"explicit-true", osUserOn},
-	}
+	// A daemon that passes no identity at all: nothing can answer, so the mint
+	// is refused, never answered with the OS user.
 	for _, assertion := range []bool{false, true} {
-		for _, m := range modes {
-			name := "mint-caller/daemon-no-identity-os-user-" + m.label + "/" + configName(assertion)
-			out = append(out, shape{name: name, run: e.shapeNoIdentity(assertion, m.mode)})
-		}
+		out = append(out, shape{name: "mint-caller/daemon-no-identity/" + configName(assertion), run: e.shapeNoIdentity(assertion)})
 	}
 	return out
 }
@@ -122,22 +109,19 @@ func configName(assertion bool) string {
 	return "no-assertion"
 }
 
-func (e *Env) shapeCaller(f callerForm, assertion bool) func(context.Context) error {
+func (e *Env) shapeCaller(f callerForm) func(context.Context) error {
 	return func(ctx context.Context) error {
-		fx, err := e.newCallerFixture(fixtureSpec{assertion: assertion, sidecar: !assertion, broker: f.broker, cwdConfig: f.noConfig})
+		fx, err := e.newCallerFixture(fixtureSpec{assertion: true, broker: f.broker, cwdConfig: f.noConfig})
 		if err != nil {
 			return err
 		}
 		defer fx.close()
-		env := append([]string{}, fx.env...)
 		def := definitionFor(f.role)
-		if assertion {
-			assignment, err := e.assertionAssignmentFor(ctx, def)
-			if err != nil {
-				return err
-			}
-			env = append(env, assignment)
+		assignment, err := e.assertionAssignmentFor(ctx, def)
+		if err != nil {
+			return err
 		}
+		env := append(append([]string{}, fx.env...), assignment)
 		res, err := e.gk(ctx, runOpts{Env: env, Dir: fx.cwd}, f.argv(fx.cfgPath)...)
 		if err != nil {
 			return err
@@ -145,7 +129,7 @@ func (e *Env) shapeCaller(f callerForm, assertion bool) func(context.Context) er
 		if f.refused {
 			return checkRefused(res, fx, "")
 		}
-		if err := checkMinted(f, res, assertion, def); err != nil {
+		if err := checkMinted(f, res, def); err != nil {
 			return err
 		}
 		return checkScope(f, fx)
@@ -167,15 +151,15 @@ func checkRefused(res procResult, fx *callerFixture, wantStderr string) error {
 	return nil
 }
 
-// checkMinted checks a successful mint's stdout and stderr against the
-// configuration it ran under.
-func checkMinted(f callerForm, res procResult, assertion bool, def string) error {
+// checkMinted checks a successful mint's stdout and stderr: the bare token by
+// default, the identity in --json, and the audit line on stderr.
+func checkMinted(f callerForm, res procResult, def string) error {
 	if res.Code != 0 {
 		return fmt.Errorf("mint exit %d: %.300s", res.Code, res.Stderr)
 	}
 	if !f.json {
-		// The default output is the bare token and nothing else, in either
-		// configuration: a consumer that reads one line never sees the identity.
+		// The default output is the bare token and nothing else: a consumer that
+		// reads one line never sees the identity.
 		if res.Stdout != mintToken+"\n" {
 			return fmt.Errorf("stdout is %.100q, want the bare token and a newline", res.Stdout)
 		}
@@ -190,29 +174,15 @@ func checkMinted(f callerForm, res procResult, assertion bool, def string) error
 		if exp, _ := raw["expires_at"].(string); exp == "" {
 			return fmt.Errorf("no expires_at in %v", raw)
 		}
-		id, has := raw["identity"].(map[string]any)
-		switch {
-		case !assertion && (has || len(raw) != 3):
-			return fmt.Errorf("a deployment with no assertion configured printed %v, want exactly token, expires_at and app_slug", raw)
-		case assertion && (id["subject"] != "agent:"+def || id["source"] != "assertion" || id["grade"] != "workload"):
+		id, _ := raw["identity"].(map[string]any)
+		if id["subject"] != "agent:"+def || id["source"] != "assertion" || id["grade"] != "workload" {
 			return fmt.Errorf("identity %v", raw["identity"])
 		}
 	}
-	if !assertion {
-		stderr := res.Stderr
-		if f.noConfig {
-			// A caller that passes no --config reads the working directory's file,
-			// and the one deprecation line for that is the only stderr it may see.
-			line, rest, _ := strings.Cut(stderr, "\n")
-			if !strings.HasPrefix(line, deprecatedConfigLinePrefix) {
-				return fmt.Errorf("a caller with no --config saw no deprecation line on stderr: %.300s", res.Stderr)
-			}
-			stderr = rest
-		}
-		if stderr != "" {
-			return fmt.Errorf("stderr is not empty with no assertion configured: %.300s", res.Stderr)
-		}
-		return nil
+	// A caller that passes no --config reads the working directory's file, and
+	// is told so before anything else is printed.
+	if f.noConfig && !strings.HasPrefix(res.Stderr, deprecatedConfigLinePrefix) {
+		return fmt.Errorf("a caller with no --config saw no deprecation line on stderr: %.300s", res.Stderr)
 	}
 	for _, want := range []string{"mint audit:", "permitted=true", `grade="workload"`, "agent:" + def} {
 		if !strings.Contains(res.Stderr, want) {
@@ -255,9 +225,6 @@ func (e *Env) shapeConfiguredEnv(ctx context.Context) error {
 		{name: "permitted", spec: fixtureSpec{configured: true}, subject: configuredSubject},
 		{name: "below min_grade", spec: fixtureSpec{configured: true, minGrade: "workload"}, subject: configuredSubject, wantErr: "workload"},
 		{name: "not entitled", spec: fixtureSpec{configured: true}, subject: "example-other-caller", wantErr: "example-other-caller"},
-		// The sidecar's session variable is set, so mint treats the caller as a
-		// subagent; the configured identity is still the one used.
-		{name: "subagent with sidecar session", spec: fixtureSpec{configured: true, sidecar: true}, subject: configuredSubject},
 	}
 	for _, c := range cases {
 		fx, err := e.newCallerFixture(c.spec)
@@ -265,7 +232,8 @@ func (e *Env) shapeConfiguredEnv(ctx context.Context) error {
 			return err
 		}
 		env := append(append([]string{}, fx.env...), configuredVarSubject+"="+c.subject)
-		res, err := e.gk(ctx, runOpts{Env: append(env, ids...)}, "mint", "--role", "builder", "--config", fx.cfgPath, "--json")
+		env = append(env, ids...)
+		res, err := e.gk(ctx, runOpts{Env: env}, "mint", "--role", "builder", "--config", fx.cfgPath, "--json")
 		if err != nil {
 			fx.close()
 			return err
@@ -302,16 +270,15 @@ func checkConfiguredCase(res procResult, fx *callerFixture, subject, wantErr str
 	return nil
 }
 
-// shapeNoIdentity is a caller that passes no identity: no sidecar, no
-// assertion delivered, nothing in the environment but the broker. The mint is
-// refused unless allow_os_user is explicitly true, in which case the OS-user
-// provider answers with a warning.
-func (e *Env) shapeNoIdentity(assertion bool, mode osUserMode) func(context.Context) error {
+// shapeNoIdentity is a caller that passes no identity: no assertion delivered,
+// nothing in the environment but the broker. Nothing can answer, so the mint is
+// refused as an unresolvable identity, nothing is printed and no credential is
+// read: the OS user the daemon runs as is never offered.
+func (e *Env) shapeNoIdentity(assertion bool) func(context.Context) error {
 	return func(ctx context.Context) error {
-		allowed := mode == osUserOn
 		// The secret store broker makes the refusal's "no credential read" claim
 		// observable; the environment broker would not.
-		fx, err := e.newCallerFixture(fixtureSpec{assertion: assertion, osUser: mode, broker: brokerOpenBao})
+		fx, err := e.newCallerFixture(fixtureSpec{assertion: assertion, broker: brokerOpenBao})
 		if err != nil {
 			return err
 		}
@@ -320,45 +287,30 @@ func (e *Env) shapeNoIdentity(assertion bool, mode osUserMode) func(context.Cont
 		if err != nil {
 			return err
 		}
-		if !allowed {
-			return checkRefused(res, fx, "resolve attested identity")
-		}
-		if res.Code != 0 || res.Stdout != mintToken+"\n" {
-			return fmt.Errorf("the OS-user provider did not mint (exit %d, stdout %.100q): %.300s", res.Code, res.Stdout, res.Stderr)
-		}
-		if !strings.Contains(res.Stderr, "warning") || !strings.Contains(res.Stderr, "deprecated OS-user provider") {
-			return fmt.Errorf("an OS-user mint did not warn: %.300s", res.Stderr)
-		}
-		if strings.Contains(res.Stderr, "mint audit:") {
-			return fmt.Errorf("an OS-user identity was audited as an assertion: %.300s", res.Stderr)
-		}
-		return nil
+		return checkRefused(res, fx, "resolve attested identity")
 	}
 }
 
 // runtimeMintShapes run mint inside a subagent of a real agent runtime, in the
-// foreground and the background, in both configurations: the identity comes from
-// the delivery the hook made for that agent, or from the sidecar selected by the
-// runtime's own environment.
+// foreground and the background: the identity comes from the delivery the hook
+// made for that agent.
 func (e *Env) runtimeMintShapes() []shape {
 	var out []shape
 	for _, background := range []bool{false, true} {
-		for _, assertion := range []bool{false, true} {
-			kind := map[bool]string{false: "foreground", true: "background"}[background]
-			name := runtimePrefix + "claude-code/" + kind + "-subagent-mint/" + configName(assertion)
-			out = append(out, shape{name: name, run: e.runtimeMintShape(name, background, assertion)})
-		}
+		kind := map[bool]string{false: "foreground", true: "background"}[background]
+		name := runtimePrefix + "cli/" + kind + "-subagent-mint/" + configName(true)
+		out = append(out, shape{name: name, run: e.runtimeMintShape(name, background)})
 	}
 	return out
 }
 
-func (e *Env) runtimeMintShape(name string, background, assertion bool) func(context.Context) error {
+func (e *Env) runtimeMintShape(name string, background bool) func(context.Context) error {
 	return func(ctx context.Context) error {
 		if _, err := e.runtimeSetup(ctx); err != nil {
 			return err
 		}
 		// The file broker keeps the credentials out of the runtime's environment.
-		fx, err := e.newCallerFixture(fixtureSpec{assertion: assertion, sidecar: !assertion, broker: brokerFile})
+		fx, err := e.newCallerFixture(fixtureSpec{assertion: true, broker: brokerFile})
 		if err != nil {
 			return err
 		}
@@ -378,12 +330,8 @@ func (e *Env) runtimeMintShape(name string, background, assertion bool) func(con
 				if !strings.Contains(r.stream, mintToken) {
 					return retryable{fmt.Errorf("the subagent's mint result was not printed")}
 				}
-				audited := strings.Contains(r.stream, "mint audit: subject=") && strings.Contains(r.stream, "permitted=true")
-				if assertion && !audited {
+				if !strings.Contains(r.stream, "mint audit: subject=") || !strings.Contains(r.stream, "permitted=true") {
 					return fmt.Errorf("the subagent minted, but not from its delivered assertion (no audit line)")
-				}
-				if !assertion && (strings.Contains(r.stream, "mint audit:") || strings.Contains(r.stream, "OS-user")) {
-					return fmt.Errorf("a deployment with no assertion configured printed assertion or OS-user output")
 				}
 				return nil
 			},

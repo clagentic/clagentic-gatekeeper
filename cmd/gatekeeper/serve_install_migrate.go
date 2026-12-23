@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/clagentic/clagentic-gatekeeper/internal/config"
 	"github.com/clagentic/clagentic-gatekeeper/internal/identity"
 )
 
@@ -23,14 +24,52 @@ type migrationFacts struct {
 
 // configMigration is one named, ordered release change to a config file. apply
 // edits the parsed document in place and says whether it changed anything and
-// why or why not. Later releases add rows to configMigrations.
+// why or why not. needsUnit marks a migration that reads migrationFacts, so
+// only serve-install, which has a unit, can apply it; config migrate applies the
+// others to any config file. Later releases add rows to configMigrations.
 type configMigration struct {
-	name  string
-	apply func(doc *yaml.Node, f migrationFacts) (changed bool, reason string)
+	name      string
+	apply     func(doc *yaml.Node, f migrationFacts) (changed bool, reason string)
+	needsUnit bool
 }
 
 var configMigrations = []configMigration{
-	{"spawn-root-volatile", migrateSpawnRootVolatile},
+	{"spawn-root-volatile", migrateSpawnRootVolatile, true},
+	{"remove-legacy-attestation-keys", migrateRemoveLegacyAttestationKeys, false},
+}
+
+// migrateRemoveLegacyAttestationKeys drops the attestation keys of the removed
+// sidecar and OS-user providers (config.RemovedAttestationKeys: sidecar,
+// sidecars, allow_os_user) from the document and names the ones it removed. A
+// config that still names one refuses at load, so this runs before the build
+// that refuses it reads the file. No other key or value changes, and a document
+// without them is left as it is, so a second run writes nothing.
+func migrateRemoveLegacyAttestationKeys(doc *yaml.Node, _ migrationFacts) (bool, string) {
+	root := doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+		root = root.Content[0]
+	}
+	attIdx := mapIndex(root, "attestation")
+	if attIdx < 0 {
+		return false, "attestation is not set"
+	}
+	att := root.Content[attIdx+1]
+	if att.Kind == yaml.AliasNode {
+		att = att.Alias
+	}
+	var removed []string
+	for _, key := range config.RemovedAttestationKeys() {
+		idx := mapIndex(att, key)
+		if idx < 0 {
+			continue
+		}
+		att.Content = append(att.Content[:idx], att.Content[idx+2:]...)
+		removed = append(removed, "attestation."+key)
+	}
+	if len(removed) == 0 {
+		return false, "attestation carries no removed key"
+	}
+	return true, fmt.Sprintf("removed %s (the sidecar and OS-user providers are gone; the mint chain is the assertion, then attestation.configured)", strings.Join(removed, ", "))
 }
 
 // systemdRuntimeRoot is where systemd creates RuntimeDirectory= entries for a

@@ -31,6 +31,56 @@ func removedKeysPresent(data []byte) ([]string, error) {
 	return found, nil
 }
 
+// removedAttestationKeys are attestation keys an earlier release read and this
+// one refuses: the sidecar and OS-user providers they selected are gone, and a
+// config that still names one would otherwise load and resolve identities
+// differently than its author meant. Unlike removedIdentityKeys they stop the
+// load.
+var removedAttestationKeys = []string{"sidecar", "sidecars", "allow_os_user"}
+
+// RemovedAttestationKeys returns the attestation keys Load refuses, so a
+// migration that removes them from an existing config reads the same list.
+func RemovedAttestationKeys() []string { return append([]string(nil), removedAttestationKeys...) }
+
+// attestationMigrationDoc names where the migration is written down.
+const attestationMigrationDoc = `docs/SETUP.md, section "Migrating off the sidecar and OS-user providers"`
+
+// removedAttestationKeysPresent returns the removed attestation keys the
+// decoded YAML document carries, whatever their values and in the order of
+// removedAttestationKeys. Like removedKeysPresent it reads what the decoder
+// produced, so a key named only in a comment is not counted and a key that
+// arrives through an anchor or merge key is.
+func removedAttestationKeysPresent(data []byte) ([]string, error) {
+	var doc struct {
+		Attestation map[string]yaml.Node `yaml:"attestation"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	var found []string
+	for _, want := range removedAttestationKeys {
+		if _, ok := doc.Attestation[want]; ok {
+			found = append(found, want)
+		}
+	}
+	return found, nil
+}
+
+// removedAttestationKeysError is the refusal for a config that still carries
+// removed attestation keys. It names every key and the migration section.
+func removedAttestationKeysError(path string, keys []string) error {
+	named := make([]string, len(keys))
+	for i, k := range keys {
+		named[i] = "attestation." + k
+	}
+	verb, object := "is", "it"
+	if len(keys) > 1 {
+		verb, object = "are", "them"
+	}
+	return fmt.Errorf("config %s: %s %s removed and no longer read; remove %s with `gatekeeper config migrate --config %s`, see %s",
+		path, strings.Join(named, ", "), verb, object, path, attestationMigrationDoc)
+}
+
 // RemovedIdentityKeysWarning returns the single deprecation line for removed
 // identity keys the config still carries, or "" when it carries none.
 func (c *Config) RemovedIdentityKeysWarning() string {

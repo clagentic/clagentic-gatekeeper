@@ -48,10 +48,7 @@ func TestLoad_IdentitySocketPathLengthIsRefusedAtLoadNamingTheKey(t *testing.T) 
 
 func TestLoad_AttestationPathsMustBeAbsolute(t *testing.T) {
 	for name, c := range map[string]struct{ body, want string }{
-		"sidecars dir":      {"attestation:\n  sidecars:\n    - dir: /tmp\n      file_prefix: a-\n      session_id_env: X\n    - dir: rel\n      file_prefix: b-\n      session_id_env: Y\n", "attestation.sidecars[1].dir"},
-		"legacy sidecar":    {"attestation:\n  sidecar:\n    dir: rel\n    file_prefix: a-\n    session_id_env: X\n", "attestation.sidecar.dir"},
-		"configured file":   {"attestation:\n  configured:\n    type: file\n    source: rel/identity\n", "attestation.configured.source"},
-		"partial sidecar":   {"attestation:\n  sidecars:\n    - dir: rel\n", "attestation.sidecars[0].dir"},
+		"configured file": {"attestation:\n  configured:\n    type: file\n    source: rel/identity\n", "attestation.configured.source"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Load(writeTemp(t, c.body))

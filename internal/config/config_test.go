@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -37,8 +36,8 @@ roles:
     installation_id_path: secret/gk/builder/install-id
     private_key_path: secret/gk/builder/key
     entitled_identities:
-      - crew-agent-amos
-      - crew-agent-naomi
+      - example-caller-one
+      - example-caller-two
     app_slug: clagentic-builder
     app_slug_path: secret/gk/builder/app-slug
   custom:
@@ -53,10 +52,6 @@ attestation:
   configured:
     type: env
     source: GATEKEEPER_ATTESTED_IDENTITY
-  sidecar:
-    dir: /tmp
-    file_prefix: lore-agent-name-
-    session_id_env: LORE_SESSION_ID
 `)
 
 	cfg, err := Load(path)
@@ -96,7 +91,7 @@ attestation:
 	if builder.PrivateKeyPath != "secret/gk/builder/key" {
 		t.Errorf("builder.PrivateKeyPath = %q, want %q", builder.PrivateKeyPath, "secret/gk/builder/key")
 	}
-	wantEntitled := []string{"crew-agent-amos", "crew-agent-naomi"}
+	wantEntitled := []string{"example-caller-one", "example-caller-two"}
 	if len(builder.EntitledIdentities) != len(wantEntitled) {
 		t.Fatalf("builder.EntitledIdentities = %v, want %v", builder.EntitledIdentities, wantEntitled)
 	}
@@ -139,15 +134,6 @@ attestation:
 	if cfg.Attestation.Configured.Source != "GATEKEEPER_ATTESTED_IDENTITY" {
 		t.Errorf("Attestation.Configured.Source = %q, want %q", cfg.Attestation.Configured.Source, "GATEKEEPER_ATTESTED_IDENTITY")
 	}
-	if cfg.Attestation.Sidecar.Dir != "/tmp" {
-		t.Errorf("Attestation.Sidecar.Dir = %q, want %q", cfg.Attestation.Sidecar.Dir, "/tmp")
-	}
-	if cfg.Attestation.Sidecar.FilePrefix != "lore-agent-name-" {
-		t.Errorf("Attestation.Sidecar.FilePrefix = %q, want %q", cfg.Attestation.Sidecar.FilePrefix, "lore-agent-name-")
-	}
-	if cfg.Attestation.Sidecar.SessionIDEnv != "LORE_SESSION_ID" {
-		t.Errorf("Attestation.Sidecar.SessionIDEnv = %q, want %q", cfg.Attestation.Sidecar.SessionIDEnv, "LORE_SESSION_ID")
-	}
 }
 
 func TestLoad_Defaults(t *testing.T) {
@@ -172,13 +158,9 @@ roles: {}
 		t.Errorf("GitHub.APIBase = %q, want %q (default)", cfg.GitHub.APIBase, defaultAPIBase)
 	}
 	// attestation omitted entirely → zero-value config, meaning both
-	// configurable layers are disabled and a bare install relies solely on
-	// the attestation package's built-in fallback (see internal/attestation).
+	// providers are disabled and a mint with no assertion is refused.
 	if cfg.Attestation.Configured.Type != "" {
 		t.Errorf("Attestation.Configured.Type = %q, want %q (default, disabled)", cfg.Attestation.Configured.Type, "")
-	}
-	if cfg.Attestation.Sidecar.Dir != "" {
-		t.Errorf("Attestation.Sidecar.Dir = %q, want %q (default, disabled)", cfg.Attestation.Sidecar.Dir, "")
 	}
 
 	if cfg.Token.TTLMinutes != defaultTTLMinutes {
@@ -186,212 +168,10 @@ roles: {}
 	}
 }
 
-func TestLoad_SidecarsList(t *testing.T) {
-	path := writeTemp(t, `
-github:
-  owner: myorg
-
-broker:
-  type: env
-
-roles: {}
-
-attestation:
-  sidecars:
-    - dir: /tmp
-      file_prefix: lore-agent-name-
-      session_id_env: CLAUDE_CODE_SESSION_ID
-    - dir: /tmp
-      file_prefix: spawn-
-      session_id_env: MY_HARNESS_SPAWN_ID
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load returned error: %v", err)
-	}
-
-	if len(cfg.Attestation.Sidecars) != 2 {
-		t.Fatalf("Attestation.Sidecars = %+v, want 2 entries", cfg.Attestation.Sidecars)
-	}
-	if cfg.Attestation.Sidecars[0].FilePrefix != "lore-agent-name-" {
-		t.Errorf("Sidecars[0].FilePrefix = %q, want %q", cfg.Attestation.Sidecars[0].FilePrefix, "lore-agent-name-")
-	}
-	if cfg.Attestation.Sidecars[1].FilePrefix != "spawn-" {
-		t.Errorf("Sidecars[1].FilePrefix = %q, want %q", cfg.Attestation.Sidecars[1].FilePrefix, "spawn-")
-	}
-
-	resolved := cfg.Attestation.ResolveSidecars()
-	if len(resolved) != 2 {
-		t.Fatalf("ResolveSidecars() = %+v, want 2 entries (no legacy sidecar block set)", resolved)
-	}
-	if resolved[0].SessionIDEnv != "CLAUDE_CODE_SESSION_ID" {
-		t.Errorf("ResolveSidecars()[0].SessionIDEnv = %q, want %q", resolved[0].SessionIDEnv, "CLAUDE_CODE_SESSION_ID")
-	}
-}
-
-// TestAttestationConfig_ResolveSidecars_BackCompat verifies the back-compat
-// merge: a deployment still using the legacy singular `sidecar:` block gets
-// it as the first entry, ahead of any entries in the `sidecars:` list.
-func TestAttestationConfig_ResolveSidecars_BackCompat(t *testing.T) {
-	cfg := AttestationConfig{
-		Sidecar: AttestationSidecarConfig{
-			Dir:          "/tmp",
-			FilePrefix:   "legacy-",
-			SessionIDEnv: "LEGACY_SESSION_ID",
-		},
-		Sidecars: []AttestationSidecarConfig{
-			{Dir: "/tmp", FilePrefix: "new-", SessionIDEnv: "NEW_SESSION_ID"},
-		},
-	}
-
-	resolved := cfg.ResolveSidecars()
-	if len(resolved) != 2 {
-		t.Fatalf("ResolveSidecars() = %+v, want 2 entries", resolved)
-	}
-	if resolved[0].FilePrefix != "legacy-" {
-		t.Errorf("ResolveSidecars()[0].FilePrefix = %q, want %q (legacy block first)", resolved[0].FilePrefix, "legacy-")
-	}
-	if resolved[1].FilePrefix != "new-" {
-		t.Errorf("ResolveSidecars()[1].FilePrefix = %q, want %q", resolved[1].FilePrefix, "new-")
-	}
-}
-
-// TestLoad_MixedLegacySidecarAndSidecarsRejected is the MILLER-adjudicated
-// hardening fix (lr-890fae comment #8, item F2): ResolveSidecars' merge
-// ordering itself is correct and unit-tested above
-// (TestAttestationConfig_ResolveSidecars_BackCompat) — this test instead
-// covers Load's NEW validation, which rejects the combination outright
-// rather than accepting whatever the merge order happens to produce. See
-// cmd/gatekeeper's TestRunMintA2A_MixedLegacyAndNewSidecarConfigRejected for
-// the cross-boundary wiring test (does the rejection actually reach the
-// mint-a2a command, not just this package's own Load call).
-func TestLoad_MixedLegacySidecarAndSidecarsRejected(t *testing.T) {
-	path := writeTemp(t, `
-github:
-  owner: myorg
-
-broker:
-  type: env
-
-roles: {}
-
-attestation:
-  sidecar:
-    dir: /tmp
-    file_prefix: legacy-
-    session_id_env: LEGACY_SESSION_ID
-  sidecars:
-    - dir: /tmp
-      file_prefix: spawn-
-      session_id_env: SPAWN_SESSION_ID
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("Load: expected error for mixed legacy `sidecar:` + `sidecars:`, got nil")
-	}
-	if !strings.Contains(err.Error(), "sidecar") {
-		t.Errorf("Load error = %q, want it to name the sidecar config conflict", err.Error())
-	}
-}
-
-// TestLoad_PartialLegacySidecarWithSidecarsAccepted verifies the rejection
-// above is specific to a FULLY configured legacy block coexisting with
-// `sidecars:` — a partially configured (disabled, per
-// AttestationSidecarConfig.enabled) legacy block alongside `sidecars:` is
-// not a real conflict (ResolveSidecars already omits the disabled legacy
-// entry entirely) and must still load.
-func TestLoad_PartialLegacySidecarWithSidecarsAccepted(t *testing.T) {
-	path := writeTemp(t, `
-github:
-  owner: myorg
-
-broker:
-  type: env
-
-roles: {}
-
-attestation:
-  sidecar:
-    dir: /tmp
-    # file_prefix and session_id_env left unset: legacy block is disabled.
-  sidecars:
-    - dir: /tmp
-      file_prefix: spawn-
-      session_id_env: SPAWN_SESSION_ID
-`)
-
-	if _, err := Load(path); err != nil {
-		t.Fatalf("Load returned error for a disabled legacy sidecar block alongside sidecars: %v", err)
-	}
-}
-
-// TestAttestationConfig_ResolveSidecars_PartialLegacyBlockOmitted verifies
-// that a partially configured legacy `sidecar:` block (not all three fields
-// set) is treated as disabled and omitted from the merged list, matching
-// the existing single-sidecar "all or nothing" semantics.
-func TestAttestationConfig_ResolveSidecars_PartialLegacyBlockOmitted(t *testing.T) {
-	cfg := AttestationConfig{
-		Sidecar: AttestationSidecarConfig{
-			Dir: "/tmp",
-			// FilePrefix and SessionIDEnv left empty.
-		},
-	}
-
-	resolved := cfg.ResolveSidecars()
-	if len(resolved) != 0 {
-		t.Errorf("ResolveSidecars() = %+v, want empty (partial legacy block must be omitted)", resolved)
-	}
-}
-
-// TestLoad_SidecarsList_IdentityField verifies identity_field parses as an
-// OPTIONAL, PER-ENTRY setting (lr-f1bfe8): one entry sets it, the other
-// omits it, and both are preserved independently through ResolveSidecars.
-func TestLoad_SidecarsList_IdentityField(t *testing.T) {
-	path := writeTemp(t, `
-github:
-  owner: myorg
-
-broker:
-  type: env
-
-roles: {}
-
-attestation:
-  sidecars:
-    - dir: /tmp
-      file_prefix: spawn-
-      session_id_env: MY_HARNESS_SPAWN_ID
-      identity_field: attested_name
-    - dir: /tmp
-      file_prefix: lore-agent-name-
-      session_id_env: CLAUDE_CODE_SESSION_ID
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load returned error: %v", err)
-	}
-
-	resolved := cfg.Attestation.ResolveSidecars()
-	if len(resolved) != 2 {
-		t.Fatalf("ResolveSidecars() = %+v, want 2 entries", resolved)
-	}
-	if resolved[0].IdentityField != "attested_name" {
-		t.Errorf("ResolveSidecars()[0].IdentityField = %q, want %q", resolved[0].IdentityField, "attested_name")
-	}
-	if resolved[1].IdentityField != "" {
-		t.Errorf("ResolveSidecars()[1].IdentityField = %q, want empty (per-entry, not set for this entry)", resolved[1].IdentityField)
-	}
-}
-
 // TestLoad_ExampleConfigParses guards against config.example.yaml drifting
 // out of sync with the schema (e.g. a future field rename breaking the
 // shipped reference file silently, since Load does not reject unknown
-// keys). Also asserts the lr-f1bfe8/lr-2ca216 schema-version bump and the
-// structured-sidecar example this PR adds are both present and load
-// correctly.
+// keys).
 func TestLoad_ExampleConfigParses(t *testing.T) {
 	path := filepath.Join("..", "..", "config.example.yaml")
 	cfg, err := Load(path)
@@ -400,17 +180,6 @@ func TestLoad_ExampleConfigParses(t *testing.T) {
 	}
 	if cfg.SchemaVersion != 2 {
 		t.Errorf("SchemaVersion = %d, want 2", cfg.SchemaVersion)
-	}
-
-	resolved := cfg.Attestation.ResolveSidecars()
-	if len(resolved) != 2 {
-		t.Fatalf("ResolveSidecars() = %+v, want 2 entries", resolved)
-	}
-	if resolved[0].IdentityField != "" {
-		t.Errorf("ResolveSidecars()[0].IdentityField = %q, want empty (whole-file example entry)", resolved[0].IdentityField)
-	}
-	if resolved[1].IdentityField != "attested_name" {
-		t.Errorf("ResolveSidecars()[1].IdentityField = %q, want %q (structured example entry)", resolved[1].IdentityField, "attested_name")
 	}
 
 	// lr-0ae541: the shipped example's a2a_mapping stanza is commented out —

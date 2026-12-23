@@ -43,9 +43,7 @@ const (
 	fixtureAudience = "peer-project-x"
 )
 
-// fixedIdentityProvider always resolves to a fixed identity, used to build a
-// DomainResolver whose PerSpawn leg succeeds (the A2A domain requires a
-// per-spawn-scoped resolver to succeed at all, per attestation.DomainA2A).
+// fixedIdentityProvider always resolves to a fixed identity.
 type fixedIdentityProvider struct {
 	identity attestation.Identity
 }
@@ -55,17 +53,17 @@ func (p fixedIdentityProvider) Resolve(context.Context) (attestation.Identity, e
 }
 
 // decliningProvider always declines, used to exercise the fail-closed
-// per-spawn-required refusal path.
+// assertion-required refusal path.
 type decliningProvider struct{}
 
 func (decliningProvider) Resolve(context.Context) (attestation.Identity, error) {
 	return attestation.Identity{}, attestation.ErrNoIdentity
 }
 
-func domainResolver(identity attestation.Identity) *attestation.DomainResolver {
-	chain := attestation.NewResolver(fixedIdentityProvider{identity: identity})
-	perSpawn := attestation.NewResolver(fixedIdentityProvider{identity: identity})
-	return &attestation.DomainResolver{Chain: chain, PerSpawn: perSpawn}
+// assertionResolver resolves to subject as an Identity Assertion would, its
+// roles list carrying the A2A role the fixture policy maps.
+func assertionResolver(subject string) attestation.Provider {
+	return fixedIdentityProvider{identity: attestation.Identity{Subject: subject, Source: attestation.SourceAssertion, Roles: []string{fixtureRole}}}
 }
 
 func fixturePolicy() *a2apolicy.Policy {
@@ -90,9 +88,9 @@ func (f *fakeBroker) Get(context.Context, string) (string, error) {
 func baseService(t *testing.T) *a2amint.Service {
 	t.Helper()
 	return &a2amint.Service{
-		DomainResolver: domainResolver(attestation.Identity{Subject: fixtureIdentity}),
-		Policy:         fixturePolicy(),
-		Broker:         &fakeBroker{val: "fake-assertion-key-pem"},
+		Resolver: assertionResolver(fixtureIdentity),
+		Policy:   fixturePolicy(),
+		Broker:   &fakeBroker{val: "fake-assertion-key-pem"},
 
 		AssertionPrivateKeyPath: "secret/gatekeeper/a2a/assertion-private-key",
 		Issuer:                  "gatekeeper-test-issuer",
@@ -157,41 +155,48 @@ func TestMintPermitted(t *testing.T) {
 	}
 }
 
-// TestMintRefusedUnresolvableAttestation covers the fail-closed refusal path
-// when attestation itself cannot resolve (A2A domain's per-spawn-required
-// policy declines): no token material is returned, IssueFunc is never
-// called, and the refusal is audited.
-func TestMintRefusedUnresolvableAttestation(t *testing.T) {
-	svc := baseService(t)
-	svc.DomainResolver = &attestation.DomainResolver{
-		Chain:    attestation.NewResolver(decliningProvider{}),
-		PerSpawn: attestation.NewResolver(decliningProvider{}),
+// TestMintRefusedWithoutAssertion covers the fail-closed refusal path when no
+// Identity Assertion vouches for the caller: no resolver, a resolver that
+// declines, and an identity that did not come from an assertion all refuse
+// with attestation.ErrAssertionRequired. No token material is returned,
+// IssueFunc is never called, and the refusal is audited.
+func TestMintRefusedWithoutAssertion(t *testing.T) {
+	cases := []struct {
+		name     string
+		resolver attestation.Provider
+	}{
+		{"no resolver", nil},
+		{"resolver declines", decliningProvider{}},
+		{"identity is not an assertion", fixedIdentityProvider{identity: attestation.Identity{Subject: fixtureIdentity, Source: attestation.SourceConfigured}}},
 	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := baseService(t)
+			svc.Resolver = c.resolver
 
-	issueCalled := false
-	svc.IssueFunc = func(context.Context, a2atoken.IssueRequest) (a2atoken.Token, error) {
-		issueCalled = true
-		return a2atoken.Token{Value: "should-never-be-returned"}, nil
-	}
+			issueCalled := false
+			svc.IssueFunc = func(context.Context, a2atoken.IssueRequest) (a2atoken.Token, error) {
+				issueCalled = true
+				return a2atoken.Token{Value: "should-never-be-returned"}, nil
+			}
 
-	var events []a2amint.AuditEvent
-	svc.Audit = func(ev a2amint.AuditEvent) { events = append(events, ev) }
+			var events []a2amint.AuditEvent
+			svc.Audit = func(ev a2amint.AuditEvent) { events = append(events, ev) }
 
-	tok, err := svc.Mint(context.Background(), fixtureAudience)
-	if err == nil {
-		t.Fatal("expected error for unresolvable attestation, got nil")
-	}
-	if !errors.Is(err, attestation.ErrPerSpawnRequired) {
-		t.Errorf("expected error to wrap ErrPerSpawnRequired, got: %v", err)
-	}
-	if tok.Value != "" {
-		t.Errorf("expected no token material, got %q", tok.Value)
-	}
-	if issueCalled {
-		t.Error("IssueFunc must never be called when attestation cannot resolve")
-	}
-	if len(events) != 1 || events[0].Permitted {
-		t.Fatalf("expected exactly one refused audit event, got %+v", events)
+			tok, err := svc.Mint(context.Background(), fixtureAudience)
+			if !errors.Is(err, attestation.ErrAssertionRequired) {
+				t.Fatalf("expected error to wrap ErrAssertionRequired, got: %v", err)
+			}
+			if tok.Value != "" {
+				t.Errorf("expected no token material, got %q", tok.Value)
+			}
+			if issueCalled {
+				t.Error("IssueFunc must never be called when no assertion vouches for the caller")
+			}
+			if len(events) != 1 || events[0].Permitted {
+				t.Fatalf("expected exactly one refused audit event, got %+v", events)
+			}
+		})
 	}
 }
 
@@ -201,7 +206,7 @@ func TestMintRefusedUnresolvableAttestation(t *testing.T) {
 // audited with the resolved identity.
 func TestMintRefusedNotEntitled(t *testing.T) {
 	svc := baseService(t)
-	svc.DomainResolver = domainResolver(attestation.Identity{Subject: "unmapped-caller"})
+	svc.Resolver = assertionResolver("unmapped-caller")
 
 	brokerCalled := false
 	svc.Broker = &fakeBrokerFunc{fn: func(context.Context, string) (string, error) {
@@ -239,6 +244,56 @@ func TestMintRefusedNotEntitled(t *testing.T) {
 	}
 	if events[0].Identity != "unmapped-caller" {
 		t.Errorf("audit event Identity = %q, want %q", events[0].Identity, "unmapped-caller")
+	}
+}
+
+// The assertion's roles list is a ceiling: the A2A role the policy resolves is
+// granted only when listed. A refusal happens before the broker read and names
+// the subject and the role.
+func TestMintAssertionRoleCeiling(t *testing.T) {
+	cases := []struct {
+		name      string
+		roles     []string
+		permitted bool
+	}{
+		{"role absent", []string{"builder"}, false},
+		{"roles empty", nil, false},
+		{"role present", []string{"builder", fixtureRole}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := baseService(t)
+			svc.Resolver = fixedIdentityProvider{identity: attestation.Identity{Subject: fixtureIdentity, Source: attestation.SourceAssertion, Roles: c.roles}}
+
+			brokerReads, issues := 0, 0
+			svc.Broker = &fakeBrokerFunc{fn: func(context.Context, string) (string, error) {
+				brokerReads++
+				return "fake-assertion-key-pem", nil
+			}}
+			svc.IssueFunc = func(context.Context, a2atoken.IssueRequest) (a2atoken.Token, error) {
+				issues++
+				return a2atoken.Token{Value: "openbao-issued-jwt"}, nil
+			}
+			var events []a2amint.AuditEvent
+			svc.Audit = func(ev a2amint.AuditEvent) { events = append(events, ev) }
+
+			_, err := svc.Mint(context.Background(), fixtureAudience)
+			if len(events) != 1 || events[0].Permitted != c.permitted || events[0].Role != fixtureRole {
+				t.Fatalf("audit events = %+v, want one with permitted=%t and role %q", events, c.permitted, fixtureRole)
+			}
+			if c.permitted {
+				if err != nil || brokerReads != 1 || issues != 1 {
+					t.Fatalf("err=%v brokerReads=%d issues=%d, want an issued token", err, brokerReads, issues)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), fixtureIdentity) || !strings.Contains(err.Error(), fixtureRole) {
+				t.Fatalf("got %v, want a refusal naming the subject and the role", err)
+			}
+			if brokerReads != 0 || issues != 0 {
+				t.Errorf("brokerReads=%d issues=%d, want neither", brokerReads, issues)
+			}
+		})
 	}
 }
 
@@ -286,7 +341,7 @@ func TestMintRefusedIssuanceError(t *testing.T) {
 }
 
 // TestMintAuditRedactsTransportErrorBody is the cross-boundary regression
-// test for the MILLER-adjudicated F1 finding (lr-890fae comment #8): the
+// test for a review finding: the
 // per-package invariants around key material were already covered (neither
 // a2atoken nor a2amint ever puts key content in an error), but nothing
 // traced an OpenBao HTTP response BODY across the a2atoken -> a2amint
@@ -355,8 +410,8 @@ func TestMintAuditRedactsTransportErrorBody(t *testing.T) {
 }
 
 // TestMintAuditRedactsOversizedOpenBaoErrorEnvelope is the cross-boundary
-// regression test for the F1-class-completeness gap MILLER's adjudication
-// (lr-890fae comment #11) identified: TestMintAuditRedactsTransportErrorBody
+// regression test for a class-completeness gap a review found:
+// TestMintAuditRedactsTransportErrorBody
 // above only ever drove a NON-OpenBao-shaped (raw-fallback) body across this
 // boundary. This test drives a body that DOES match OpenBao's documented
 // {"errors":[...]} envelope shape but whose joined error strings exceed

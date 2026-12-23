@@ -23,7 +23,7 @@ func TestUnknownKeys(t *testing.T) {
 		{"permissions is free-form", "roles:\n  r:\n    permissions:\n      whatever: read\n", nil, ""},
 		{"a2a_mapping entry", "a2a_mapping:\n  who:\n    role: r\n    audiencez: [a]\n", []string{"a2a_mapping.who.audiencez"}, ""},
 		{"a2a_provider role entry", "a2a_provider:\n  roles:\n    r:\n      auth_role: a\n      oidc_rol: b\n", []string{"a2a_provider.roles.r.oidc_rol"}, ""},
-		{"list item", "attestation:\n  sidecars:\n    - dir: /d\n    - dirr: /d\n", []string{"attestation.sidecars[1].dirr"}, ""},
+		{"list item", "attestation:\n  assertion:\n    issuers:\n      - iss: https://issuer.example\n      - isss: https://other.example\n", []string{"attestation.assertion.issuers[1].isss"}, ""},
 		{"pointer section", "attestation:\n  assertion:\n    issuerz: []\n", []string{"attestation.assertion.issuerz"}, ""},
 		{"merge key", "base: &b\n  owner: o\n  ownr: x\ngithub:\n  <<: *b\n", []string{"github.ownr"}, ""},
 		{"merge key sequence", "x: &a {ownr: 1}\ny: &b {api_basee: 2}\ngithub:\n  <<: [*a, *b]\n", []string{"github.ownr", "github.api_basee"}, ""},
