@@ -17,12 +17,14 @@ const hookEnvName = hook.EnvDir
 // hookCallTimeout bounds each call to the issuer socket.
 const hookCallTimeout = 3 * time.Second
 
-// removedAdapterNote is the one message a removed command prints. It goes to
-// stderr only: a runtime reads a hook's stdout as a decision, and a removed
-// command must never be taken for one.
-func removedAdapterNote(command string) string {
-	return fmt.Sprintf("gatekeeper %s was removed; identity for a Claude Code session now comes from attestation.configured (see the migration section of docs/SETUP.md: \"Migrating off the Claude Code hook adapter\")", command)
-}
+// The one line each removed command prints. It says what to do without the docs
+// open, because it is read where the command still runs: a runtime's hook error,
+// or an installer's log. It goes to stderr only: a runtime reads a hook's stdout
+// as a decision, and a removed command must never be taken for one.
+const (
+	removedHookNote    = `gatekeeper hook claude-code was removed: delete the hook entries whose command runs "gatekeeper hook claude-code" from the Claude Code settings files that register it (user, project or local settings.json); see docs/SETUP.md, "Migrating off the Claude Code hook adapter"`
+	removedInstallNote = `gatekeeper hooks-install was removed and edits nothing: stop calling it from any script or installer that runs it, and delete by hand the entries it wrote earlier to the Claude Code settings.json; see docs/SETUP.md, "Migrating off the Claude Code hook adapter"`
+)
 
 // explicitSocket resolves the issuer socket for a client that must not guess:
 // the flag, else identity.socket_path from the config, else an error. Unlike
@@ -44,7 +46,7 @@ func runHook(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "claude-code":
-		fmt.Fprintln(stderr, removedAdapterNote("hook claude-code"))
+		fmt.Fprintln(stderr, removedHookNote)
 		return 1
 	case "process":
 		if err := runHookProcess(args[1:], stdout); err != nil {

@@ -242,10 +242,9 @@ func TestHookDispatcherNeverAnswersTwo(t *testing.T) {
 	}
 }
 
-// The removed commands, through the built binary with real argv: each exits
-// non-zero, names the removal and the migration section, writes nothing to
-// stdout a runtime could read as a decision, creates no state directory and
-// leaves a settings file as it was.
+// The removed commands, through the built binary with real argv: each exits 1,
+// prints its one line on stderr, writes nothing to stdout a runtime could read
+// as a decision, creates no state directory and leaves a settings file as it was.
 func TestRemovedHookAdapterCommands(t *testing.T) {
 	bin := buildGatekeeper(t)
 	work := t.TempDir()
@@ -257,6 +256,12 @@ func TestRemovedHookAdapterCommands(t *testing.T) {
 	}
 	absentSettings := filepath.Join(work, "absent-settings.json")
 	bashPayload := `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"make build"}}`
+	// Written out rather than read from the source, so a change to what a user is
+	// told to do fails here.
+	const (
+		hookLine    = `gatekeeper hook claude-code was removed: delete the hook entries whose command runs "gatekeeper hook claude-code" from the Claude Code settings files that register it (user, project or local settings.json); see docs/SETUP.md, "Migrating off the Claude Code hook adapter"`
+		installLine = `gatekeeper hooks-install was removed and edits nothing: stop calling it from any script or installer that runs it, and delete by hand the entries it wrote earlier to the Claude Code settings.json; see docs/SETUP.md, "Migrating off the Claude Code hook adapter"`
+	)
 	for _, c := range []struct {
 		name  string
 		stdin string
@@ -275,9 +280,13 @@ func TestRemovedHookAdapterCommands(t *testing.T) {
 		{"hooks-install into a new file", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", absentSettings, "--socket", "/x"}},
 		{"hooks-install with no flags", "", []string{"hooks-install"}},
 	} {
+		want := hookLine
+		if c.args[0] == "hooks-install" {
+			want = installLine
+		}
 		r := runBinary(t, c.stdin, bin, c.args...)
-		if r.code == 0 || r.code == 2 || r.stdout != "" || !strings.Contains(r.stderr, "was removed") || !strings.Contains(r.stderr, "docs/SETUP.md") {
-			t.Errorf("%s: %+v", c.name, r)
+		if r.code != 1 || r.stdout != "" || r.stderr != want+"\n" {
+			t.Errorf("%s: %+v, want stderr %q", c.name, r, want)
 		}
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {

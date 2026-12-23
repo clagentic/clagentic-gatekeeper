@@ -59,7 +59,7 @@ func main() {
 		os.Exit(runHook(os.Args[2:], os.Stdout, os.Stderr))
 	case "hooks-install":
 		// Removed: it exits before reading a flag or touching a settings file.
-		fmt.Fprintln(os.Stderr, removedAdapterNote("hooks-install"))
+		fmt.Fprintln(os.Stderr, removedInstallNote)
 		os.Exit(1)
 	case "render-agent", "self-check", "serve-restart", "serve-install", "serve-revert":
 		run := map[string]func([]string, io.Writer) error{
