@@ -1015,6 +1015,12 @@ reads exit 1 from a hook as a non-blocking error, so a registration that was not
 removed does not stop a tool call; it only reports the error on every event until
 it is removed.
 
+An entry whose command has `--compose <path>` is the exception. The adapter ran
+the hook at `<path>` and passed its refusals on. That hook stops running as soon
+as the new version is installed, before any entry is deleted, so register it on
+its own BEFORE you install. The line the removed command prints for such an entry
+names the path.
+
 ### Removed flags
 
 | Removed from | Flags |
@@ -1029,9 +1035,9 @@ from it.
 
 ### What to do
 
-1. If a `PreToolUse` entry's command has `--compose <path>`, the adapter was
-   running the hook at `<path>` for you. Register that hook on its own first, or
-   deleting the entry stops it from running.
+1. BEFORE you install the new version: if a `PreToolUse` entry's command has
+   `--compose <path>`, register the hook at `<path>` on its own. It stops running
+   when the new version is installed, not when the entry is deleted.
 2. Remove the registrations by hand. In each Claude Code settings file (user,
    project or local `settings.json`) that registers them, delete the `hooks`
    entries whose command runs `gatekeeper hook claude-code` (`SessionStart`,
@@ -1068,19 +1074,19 @@ from it.
 
 | The adapter did | What does it now |
 |-----------------|------------------|
-| Issued an assertion for each session and each subagent | Nothing, for a runtime you start yourself. `mint` takes the identity, with the agent and session ids, from the variables your hook exports, so it needs no assertion to decide or to record. Two things do need one and are not available to such a session: `mint-a2a`, and a role with `min_grade: workload`. A launcher that needs them starts the runtime through `hook process`; `issue-session` and `issue-child` remain for tooling of your own. |
-| Delivered `CLAGENTIC_IDENTITY_DIR` into Bash commands | Nothing rewrites a command, and a configured identity needs no delivery: `mint` reads the variables from its own environment, where your hook and runtime put them. A runtime started by a launcher that applies the `hook process` line has the variable in every command it runs. The options that chose which commands were rewritten (`--deliver-command`, `--exempt-command`, `--allow-rewritten`) have nothing left to choose; the runtime's own permission rules apply to every command. |
-| Asked for a new session assertion before the old one expired | Nothing. A configured identity does not expire. An assertion from `hook process` lasts `identity.session_ttl_seconds` (at most and by default 12 hours). After that, a `mint` that verifies assertions refuses it, with no fallback to the configured source, until the runtime is started again. This is accepted because gatekeeper cannot change the environment of a running process. |
+| Issued an assertion for each session, and for each subagent whose type the issuer had a definition for | Nothing, for a runtime you start yourself. `mint` takes the identity, with the agent and session ids, from the variables your hook exports, so it needs no assertion to decide or to record. Two things do need one and are not available to such a session: `mint-a2a`, and a role with `min_grade: workload`. A launcher that needs them starts the runtime through `hook process`; `issue-session` and `issue-child` remain for tooling of your own. |
+| Delivered `CLAGENTIC_IDENTITY_DIR` into Bash commands (in `enforce` mode; the default `warn` mode rewrote nothing) | Nothing rewrites a command, and a configured identity needs no delivery: `mint` reads the variables from its own environment, where your hook and runtime put them. A runtime started by a launcher that applies the `hook process` line has the variable in every command it runs. The options that shaped the rewrite (`--mode`, `--deliver-command`, `--exempt-command`, `--exempt-command-arg`, `--allow-rewritten`) have nothing left to act on: no argument is appended to a command and no command is allowed by a hook of gatekeeper, so the runtime's own permission rules apply to every command. |
+| Asked for a new session assertion at a new prompt, when less than `--refresh-below` of the old one was left | Nothing. A configured identity does not expire. An assertion from `hook process` lasts `identity.session_ttl_seconds` (at most and by default 12 hours). After that, a `mint` that verifies assertions refuses it, with no fallback to the configured source, until the runtime is started again. This is accepted because gatekeeper cannot change the environment of a running process. |
 | Asked again after `serve` restarted and its spawn root was removed | Nothing for a running runtime: its directory is gone, so a `mint` that verifies assertions refuses until the runtime is started again. Each `hook process` call after the restart gets a new directory. This is accepted because keeping `identity.spawn_root` somewhere a restart does not remove avoids the loss (see "Running under a service manager"), and a configured identity does not depend on `serve`. |
-| Removed a subagent's directory when it stopped | No directory is made for a subagent any more. `serve` removes any delivery directory older than 24 hours, at start and hourly, including ones the adapter left. |
+| Left a stopped subagent's directory in place until it expired; it removed nothing when the subagent stopped | Unchanged: `serve` removes any delivery directory older than 24 hours, at start and hourly, including ones the adapter left. |
 | Registered itself in a settings file | Nothing. You add and remove the entries of your own hook, so gatekeeper no longer edits a file the runtime owns. |
-| Ran another Bash-rewriting hook first (`--compose`) | Nothing. Gatekeeper rewrites no command, so there is nothing to combine it with: register that hook on its own. |
+| Ran another Bash-rewriting hook first and passed its refusals on (`--compose`) | Nothing, from the moment the new version is installed. Gatekeeper rewrites no command, so there is nothing to combine it with: register that hook on its own before the install (step 1). |
 
 Config: no key was read only by the removed commands, so no key is retired or
 refused by this change. The adapter took its settings from its own command line
 (the state directory, the mode, the refresh interval and the Bash-rewrite
-options), and `identity.socket_path` is still read by every other client
-command.
+options). The one setting it could read from a config, `identity.socket_path`, is
+still read by the other client commands.
 
 ## Editing the mint config (`gatekeeper config`)
 
