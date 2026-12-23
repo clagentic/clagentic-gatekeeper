@@ -82,9 +82,10 @@ Issuer, always run:
 | `self-check/fresh-against-isolated-serve` | `gatekeeper self-check` against the isolated serve and its published key set file reports the socket reachable and the key set fresh, and exits 0. |
 | `self-check/stale-after-one-byte-of-jwks-changes` | The same check against a copy of the published file with one byte changed reports `stale` and exits non-zero. |
 | `issuer/rotation-old-kid-verifies-unknown-kid-refused` | On a serve of its own: a token is issued, serve is restarted with a new current key and the previous key as an inline retired public JWK, and the old token still verifies before its `exp` against the key set both from the published file and from the socket, as does a token under the new key. The same token with an unknown `kid` is refused. |
+| `hook/serve-restart-spawn-root-removed-reissues` | On a serve of its own: `hook process` gets a session, serve is stopped, its spawn root removed, and serve started again on the same config and socket. `hook process` then delivers a new directory under the recreated spawn root, and its assertion verifies against the restarted serve's key set. |
 
-The rotation shape starts its own serve, so the run's shared issuer and its key
-are never restarted.
+The rotation and restart shapes each start their own serve, so the run's shared
+issuer and its key are never restarted.
 
 Mint, always run. These run the real `gatekeeper mint` as a separate process,
 resolving identity from an assertion this run's issuer issued and delivered

@@ -297,6 +297,24 @@ func (e *Env) shapeUnknownDefinition(ctx context.Context) error {
 	return nil
 }
 
+// hookProcess runs `hook process` against the serve on sock and returns the one
+// assignment it printed and the delivery directory that assignment names.
+func (e *Env) hookProcess(ctx context.Context, sock, definition string) (assignment, dir string, err error) {
+	res, err := e.gk(ctx, runOpts{}, "hook", "process", "--socket", sock, "--definition", definition)
+	if err != nil {
+		return "", "", err
+	}
+	if res.Code != 0 {
+		return "", "", fmt.Errorf("exit %d: %.300s", res.Code, res.Stderr)
+	}
+	assignment = strings.TrimSpace(res.Stdout)
+	dir, ok := strings.CutPrefix(assignment, "CLAGENTIC_IDENTITY_DIR=")
+	if !ok || strings.Count(assignment, "\n") != 0 {
+		return "", "", fmt.Errorf("unexpected assignment %q", assignment)
+	}
+	return assignment, dir, nil
+}
+
 // shapeProcessAdapter plays the launcher: it takes the assignment the adapter
 // prints, puts it in a child's environment and checks the child holds a valid
 // assertion without doing anything per command.
@@ -305,16 +323,9 @@ func (e *Env) shapeProcessAdapter(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	res, err := e.gk(ctx, runOpts{}, "hook", "process", "--socket", e.Sock, "--definition", defBuilder)
+	assignment, _, err := e.hookProcess(ctx, e.Sock, defBuilder)
 	if err != nil {
 		return err
-	}
-	if res.Code != 0 {
-		return fmt.Errorf("exit %d: %.300s", res.Code, res.Stderr)
-	}
-	assignment := strings.TrimSpace(res.Stdout)
-	if !strings.HasPrefix(assignment, "CLAGENTIC_IDENTITY_DIR=") || strings.Count(assignment, "\n") != 0 {
-		return fmt.Errorf("unexpected assignment %q", assignment)
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
