@@ -27,6 +27,9 @@ type fakeIssuer struct {
 	mu       sync.Mutex
 	sessions []identity.SessionRequest
 	seq      int
+	// answerDir, when set, is reported as the delivery directory as it stands,
+	// with nothing created for it.
+	answerDir string
 }
 
 func newFakeIssuer(t *testing.T) *fakeIssuer {
@@ -59,6 +62,10 @@ func (f *fakeIssuer) session(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sessions = append(f.sessions, req)
+	if f.answerDir != "" {
+		_ = json.NewEncoder(w).Encode(identity.Issued{Token: "session-token", Dir: f.answerDir, ExpiresAt: time.Now().Unix() + 3600})
+		return
+	}
 	f.seq++
 	dir := filepath.Join(f.root, fmt.Sprintf("%010x-%032x", 0x6000000000+f.seq, f.seq))
 	if err := os.Mkdir(dir, 0o700); err != nil {
