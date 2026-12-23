@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,7 +179,28 @@ attestation:
 roles: {}
 `
 
-// treeSnapshot is every path under dir with its bytes, directories as "".
+// link moves the file at path aside and puts a symlink to it there; with
+// dangling the link's target does not exist.
+func (d *installFixture) link(t *testing.T, path string, dangling bool) {
+	t.Helper()
+	target := path + ".real"
+	if !dangling {
+		if err := os.Rename(path, target); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// treeSnapshot is every path under dir with its bytes, directories as "" and
+// symlinks as their target.
 func treeSnapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	got := map[string]string{}
@@ -189,6 +211,11 @@ func treeSnapshot(t *testing.T, dir string) map[string]string {
 		if e.IsDir() {
 			got[p] = ""
 			return nil
+		}
+		if e.Type()&fs.ModeSymlink != 0 {
+			target, lerr := os.Readlink(p)
+			got[p] = "-> " + target
+			return lerr
 		}
 		b, rerr := os.ReadFile(p)
 		got[p] = string(b)
@@ -256,6 +283,8 @@ func TestServeInstall(t *testing.T) {
 		again   bool // run twice; check the second run
 		wantErr string
 		check   func(t *testing.T, d *installFixture, out string)
+		// untouched: nothing under the fixture changes and nothing is reloaded.
+		untouched bool
 	}{
 		{
 			name: "AC1 managed unit is rewritten, one reload, diff and revert command printed",
@@ -558,6 +587,114 @@ func TestServeInstall(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "a linked unit that would be replaced is refused",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.write(t, d.cfgPath, volatileConfig, 0o640)
+				d.link(t, d.unitPath, false)
+			},
+			args:      cfgArgs,
+			wantErr:   defaultServeUnit + " is a symlink; nothing was written",
+			untouched: true,
+		},
+		{
+			name: "a linked config that needs a migration is refused under --dry-run",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.write(t, d.cfgPath, volatileConfig, 0o640)
+				d.link(t, d.cfgPath, false)
+			},
+			args:      func(*installFixture) []string { return []string{"--binary", fixtureBinary, "--dry-run"} },
+			wantErr:   "config.yaml is a symlink; nothing was written",
+			untouched: true,
+		},
+		{
+			name: "a dangling config link is refused",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.link(t, d.cfgPath, true)
+			},
+			args:      cfgArgs,
+			wantErr:   "config.yaml is a symlink; nothing was written",
+			untouched: true,
+		},
+		{
+			name: "--force does not replace a linked edited unit",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.edited(t, "gatekeeper", fixtureBinary), 0o644)
+				d.write(t, d.cfgPath, volatileConfig, 0o640)
+				d.link(t, d.unitPath, false)
+			},
+			args:      func(*installFixture) []string { return []string{"--force"} },
+			wantErr:   defaultServeUnit + " is a symlink; nothing was written",
+			untouched: true,
+		},
+		{
+			name: "a dangling drop-in link is refused",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.edited(t, "gatekeeper", fixtureBinary), 0o644)
+				d.write(t, d.cfgPath, volatileConfig, 0o640)
+				d.link(t, d.dropPath, true)
+			},
+			args:      cfgArgs,
+			wantErr:   serveInstallDropInName + " is a symlink; nothing was written",
+			untouched: true,
+		},
+		{
+			name:      "a dangling link as the loaded unit is refused as a link",
+			setup:     func(t *testing.T, d *installFixture) { d.link(t, d.unitPath, true) },
+			args:      cfgArgs,
+			wantErr:   defaultServeUnit + " is a symlink; nothing was written",
+			untouched: true,
+		},
+		{
+			name: "a linked config that needs no migration is read through, exit 0",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.write(t, d.cfgPath, "identity:\n  key_path: /nonexistent/key.pem\n", 0o640)
+				d.link(t, d.cfgPath, false)
+			},
+			args: cfgArgs,
+			check: func(t *testing.T, d *installFixture, out string) {
+				if fi, err := os.Lstat(d.cfgPath); err != nil || fi.Mode()&fs.ModeSymlink == 0 || !strings.Contains(out, "config "+d.cfgPath+": up to date") {
+					t.Errorf("link lost or config not read (err %v):\n%s", err, out)
+				}
+			},
+		},
+		{
+			name: "a backup that cannot be written leaves no backup directory and changes nothing",
+			setup: func(t *testing.T, d *installFixture) {
+				// A valid file name whose "<index>-<name>" backup name is too long.
+				d.cfgPath = filepath.Join(filepath.Dir(d.cfgPath), strings.Repeat("c", 254))
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.write(t, d.cfgPath, volatileConfig, 0o640)
+			},
+			args:    cfgArgs,
+			wantErr: errServeInstallFailed.Error(),
+			check: func(t *testing.T, d *installFixture, out string) {
+				left, err := os.ReadDir(filepath.Join(d.dir, "etc", serveInstallBackupsDir))
+				if err != nil || len(left) != 0 || !strings.Contains(out, "file name too long") {
+					t.Errorf("backup directories left = %v (err %v):\n%s", left, err, out)
+				}
+				if d.read(t, d.unitPath) != d.orig[d.unitPath] || d.read(t, d.cfgPath) != d.orig[d.cfgPath] || d.host.reloads() != 0 {
+					t.Error("a file was changed")
+				}
+			},
+		},
+		{
+			name: "a backup directory that already existed is not removed",
+			setup: func(t *testing.T, d *installFixture) {
+				d.write(t, d.unitPath, d.managedOld(t), 0o644)
+				d.write(t, d.cfgPath, volatileConfig, 0o640)
+				d.write(t, filepath.Join(d.dir, "bk", "earlier"), "kept", 0o600)
+			},
+			args: func(d *installFixture) []string {
+				return []string{"--binary", fixtureBinary, "--backup-dir", filepath.Join(d.dir, "bk")}
+			},
+			wantErr:   errServeInstallFailed.Error(),
+			untouched: true,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -565,6 +702,7 @@ func TestServeInstall(t *testing.T) {
 			if c.setup != nil {
 				c.setup(t, d)
 			}
+			before := treeSnapshot(t, d.dir)
 			run := func() (string, error) {
 				var b bytes.Buffer
 				err := runServeInstallWith(c.args(d), d.host, &b)
@@ -585,6 +723,14 @@ func TestServeInstall(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatalf("err = %v\n%s", err, out)
+			}
+			if c.untouched {
+				if after := treeSnapshot(t, d.dir); !maps.Equal(before, after) {
+					t.Errorf("files changed:\nbefore %v\nafter  %v", before, after)
+				}
+				if d.host.reloads() != 0 {
+					t.Errorf("calls = %v, want no daemon-reload", d.host.calls)
+				}
 			}
 			if c.check != nil {
 				c.check(t, d, out)
@@ -701,6 +847,21 @@ func TestServeRevert(t *testing.T) {
 			},
 		},
 		{
+			// The link reads as the installed bytes, so only the link check refuses.
+			name:    "a target that became a symlink is refused, nothing written",
+			prep:    func(t *testing.T, d *installFixture) { d.link(t, d.cfgPath, false) },
+			args:    func(m string) []string { return []string{"--manifest", m} },
+			wantErr: "config.yaml is a symlink; nothing was written",
+			check:   wantRevertRefused,
+		},
+		{
+			name:    "--force does not replace a dangling symlink",
+			prep:    func(t *testing.T, d *installFixture) { d.link(t, d.cfgPath, true) },
+			args:    func(m string) []string { return []string{"--manifest", m, "--force"} },
+			wantErr: "config.yaml is a symlink; nothing was written",
+			check:   wantRevertRefused,
+		},
+		{
 			name: "AC7 --force reverts an edited target",
 			prep: func(t *testing.T, d *installFixture) {
 				d.write(t, d.cfgPath, d.read(t, d.cfgPath)+"# edited later\n", 0o640)
@@ -730,6 +891,19 @@ func TestServeRevert(t *testing.T) {
 			}
 			c.check(t, d, b.String())
 		})
+	}
+}
+
+// wantRevertRefused asserts that the link and the installed drop-in are still
+// there and nothing was reloaded.
+func wantRevertRefused(t *testing.T, d *installFixture, _ string) {
+	t.Helper()
+	fi, err := os.Lstat(d.cfgPath)
+	if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("the link is gone (err %v)", err)
+	}
+	if _, err := os.Stat(d.dropPath); err != nil || d.host.reloads() != 0 {
+		t.Errorf("a refused revert wrote something (err %v, calls %v)", err, d.host.calls)
 	}
 }
 

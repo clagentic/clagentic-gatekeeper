@@ -128,12 +128,33 @@ func readInstalledUnit(host installHost, o installOpts, stdout io.Writer) (inst 
 	}
 	b, err := os.ReadFile(show["FragmentPath"])
 	if err != nil {
-		return inst, false, err
+		return inst, false, unreadable(show["FragmentPath"], err)
 	}
 	inst = unitFromText(show["FragmentPath"], string(b))
 	inst.user, inst.group, inst.workingDir = show["User"], show["Group"], show["WorkingDirectory"]
 	inst.runtimeDirs, inst.stateDirs = strings.Fields(show["RuntimeDirectory"]), strings.Fields(show["StateDirectory"])
 	return inst, false, nil
+}
+
+// refuseSymlink refuses path when it is itself a link, dangling or not: a rename
+// over it would put a regular file in its place and leave the target as it was.
+// Any other state of path is for the caller's own read or write to report.
+func refuseSymlink(path string) error {
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is a symlink; nothing was written. Put the file itself at that path in place of the link, then run again", path)
+}
+
+// unreadable is the error for a failed read of a file a run may replace: a link
+// whose target is missing is refused as a link.
+func unreadable(path string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		if lerr := refuseSymlink(path); lerr != nil {
+			return lerr
+		}
+	}
+	return err
 }
 
 // planUnit decides what happens to the base unit and its serve-install drop-in.
@@ -229,7 +250,7 @@ func planConfig(cfgPath string, inst installedUnit, unitChanges []installChange,
 	}
 	orig, err := os.ReadFile(cfgPath)
 	if err != nil {
-		return nil, fmt.Errorf("config %s: %w", cfgPath, err)
+		return nil, fmt.Errorf("config %s: %w", cfgPath, unreadable(cfgPath, err))
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(orig, &doc); err != nil {
@@ -317,6 +338,13 @@ func runServeInstallWith(args []string, host installHost, stdout io.Writer) erro
 	if cfgChange != nil {
 		changes = append(changes, *cfgChange)
 	}
+	// Before any output of a diff or any write, so a refused run has nothing to
+	// undo. Only paths this run would write are looked at.
+	for _, c := range changes {
+		if err := refuseSymlink(c.path); err != nil {
+			return fmt.Errorf("serve-install: %w", err)
+		}
+	}
 
 	for _, c := range changes {
 		verb := map[bool]string{true: "replaced", false: "created"}[c.existed]
@@ -376,12 +404,13 @@ type manifestEntry struct {
 }
 
 // applyInstall backs up every file the run replaces, records the run, writes the
-// changes and daemon-reloads once when a unit file changed. A failed write
+// changes and daemon-reloads once when a unit file changed. A failed backup or
+// manifest write removes the backup directory this run created; a failed write
 // restores what the run already wrote from its own backup before it returns.
-func applyInstall(host installHost, changes []installChange, backupDir string, now time.Time) (string, error) {
+func applyInstall(host installHost, changes []installChange, backupDir string, now time.Time) (_ string, err error) {
 	// The manifest outlives this process's working directory, so every path in
 	// it is absolute and serve-revert works from anywhere.
-	backupDir, err := filepath.Abs(backupDir)
+	backupDir, err = filepath.Abs(backupDir)
 	if err != nil {
 		return "", err
 	}
@@ -411,6 +440,16 @@ func applyInstall(host installHost, changes []installChange, backupDir string, n
 	if err := os.Mkdir(backupDir, 0o700); err != nil {
 		return "", fmt.Errorf("backup directory: %w", err)
 	}
+	// Once the manifest is written the backups are the way back, and they stay.
+	recorded := false
+	defer func() {
+		if recorded {
+			return
+		}
+		if rerr := os.RemoveAll(backupDir); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("the incomplete backup directory %s is left behind: %w", backupDir, rerr))
+		}
+	}()
 	m := installManifest{Version: 1, CreatedAt: now.UTC().Format(time.RFC3339)}
 	for i, c := range changes {
 		e := manifestEntry{Kind: c.kind, Path: c.path, Created: !c.existed, SHAAfter: sha256Hex([]byte(c.after))}
@@ -442,6 +481,7 @@ func applyInstall(host installHost, changes []installChange, backupDir string, n
 	if err := os.WriteFile(manifestPath, append(data, '\n'), 0o600); err != nil {
 		return "", err
 	}
+	recorded = true
 
 	reload := false
 	for i, c := range changes {
@@ -535,6 +575,13 @@ func runServeRevertWith(args []string, host installHost, stdout io.Writer) error
 	if err := json.Unmarshal(data, &m); err != nil {
 		return fmt.Errorf("serve-revert: manifest %s: %w", *manifestPath, err)
 	}
+	// Before the edited check, which reads through a link, and not waived by
+	// --force.
+	for _, e := range m.Entries {
+		if err := refuseSymlink(e.Path); err != nil {
+			return fmt.Errorf("serve-revert: %w", err)
+		}
+	}
 	if !*force {
 		var edited []string
 		for _, e := range m.Entries {
@@ -582,6 +629,10 @@ func (h osInstallHost) DaemonReload() error {
 }
 
 func (osInstallHost) WriteAtomic(path string, data []byte, mode os.FileMode) (err error) {
+	// The commands refuse a link before their first write; this is the last line.
+	if err := refuseSymlink(path); err != nil {
+		return err
+	}
 	// A file being replaced keeps its own mode and owner.
 	var replaced os.FileInfo
 	if old, serr := os.Stat(path); serr == nil {
