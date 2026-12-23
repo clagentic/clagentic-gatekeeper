@@ -42,18 +42,18 @@ func TestProcessAdapterWithholdsAnUndeliverableDirectory(t *testing.T) {
 	fake := newFakeIssuer(t)
 	client := identity.Client{Socket: fake.Socket, Timeout: 2 * time.Second}
 	for name, dir := range map[string]string{
-		"space":         "/srv/spawn/a b",
-		"semicolon":     "/srv/spawn/a;b",
-		"dollar":        "/srv/spawn/$a",
-		"backtick":      "/srv/spawn/`a`",
-		"single quote":  "/srv/spawn/a'b",
-		"double quote":  `/srv/spawn/a"b`,
-		"brace":         "/srv/spawn/{a}",
-		"glob":          "/srv/spawn/a*",
-		"newline":       "/srv/spawn/a\nb",
-		"relative":      "spawn/a",
-		"not clean":     "/srv/spawn/../a",
-		"final slash":   "/srv/spawn/a/",
+		"space":        "/srv/spawn/a b",
+		"semicolon":    "/srv/spawn/a;b",
+		"dollar":       "/srv/spawn/$a",
+		"backtick":     "/srv/spawn/`a`",
+		"single quote": "/srv/spawn/a'b",
+		"double quote": `/srv/spawn/a"b`,
+		"brace":        "/srv/spawn/{a}",
+		"glob":         "/srv/spawn/a*",
+		"newline":      "/srv/spawn/a\nb",
+		"relative":     "spawn/a",
+		"not clean":    "/srv/spawn/../a",
+		"final slash":  "/srv/spawn/a/",
 	} {
 		fake.answerDir = dir
 		line, err := ProcessAssignment(client, "example-builder", "")
