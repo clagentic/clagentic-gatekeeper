@@ -231,8 +231,8 @@ on it. A later release will remove it.
 
 Commands whose `--config` is optional or required with no default keep that
 behaviour: `config set`, `config get`, `mint-record summary`, `self-check`,
-`serve-restart`, `serve-install`, `issue-session`, `issue-child` and the `hook`
-commands do not use this chain. `serve-restart`'s spawn-root report applies
+`serve-restart`, `serve-install`, `issue-session`, `issue-child` and
+`hook process` do not use this chain. `serve-restart`'s spawn-root report applies
 the chain to a running `serve` that was started with no `--config`, using that
 process's own environment and working directory.
 
@@ -533,17 +533,9 @@ what it finds. Nothing a client sends can change who the kernel says it is.
 
 Every command that names the issuer socket resolves it in one order: the
 `--socket` flag, then `identity.socket_path` from `--config`, then
-`/run/clagentic-gatekeeper/identity.sock`. `hooks-install` takes
-an optional `--allow-rewritten` setting (off by default): a rewritten Bash call
-then carries `permissionDecision: allow` and no export-prefix allow rule is
-added. It is meant only for sessions that run under the runtime's sandbox, where
-the sandbox and the deny rules are the bound; see `docs/RUNTIME-HOOKS.md`
-("Allow with the rewrite"). It also takes a repeatable `--deliver-command <glob>`
-(off by default): with any given, only a Bash call that is exactly one simple
-command matching a glob is rewritten and every other call is left alone; see
-`docs/RUNTIME-HOOKS.md` ("Deliver only listed commands"). The commands a hook or a registration
-runs (`hook`, `hooks-install`) have no built-in default: they need `--socket` or
-a `--config` that sets `identity.socket_path`. A socket path from any of these
+`/run/clagentic-gatekeeper/identity.sock`. The launcher command `hook process`
+has no built-in default: it needs `--socket` or a `--config` that sets
+`identity.socket_path`. A socket path from any of these
 must be absolute and at most 107 bytes (the unix socket path limit); a relative
 or longer one is refused, naming the flag or the key. The same absolute-path
 rule applies to every other path the config names: `identity.key_path`,
@@ -652,10 +644,7 @@ Migration: a unit that already has `StateDirectory=` and a config with no
 `identity.spawn_root` moves to `<StateDirectory>/spawn` at its next restart,
 which empties the old root once; a config that sets a persistent
 `identity.spawn_root` keeps its value, and `serve-install` removes one that lies
-inside the `RuntimeDirectory` (see "Installing and updating the unit"). The hook also handles a missing directory: a missing session
-directory is answered with one new session assertion (the same definition), and
-a stale child record is dropped and the child issued again, at most one session
-re-issue per hook event, so live sessions recover on their next call.
+inside the `RuntimeDirectory` (see "Installing and updating the unit").
 `serve-restart` prints the spawn root the running serve resolved, its source and
 whether it is volatile, read from that process's environment and command line.
 `serve` creates the final component of the spawn root when it is missing and
@@ -969,8 +958,7 @@ misbehaved or silently did nothing; each is now refused, naming the key or flag:
 - a relative path in `identity.socket_path`, `jwks_path`, `key_path`,
   `definitions_dir` or `spawn_root` was already refused; the same rule now
   covers `attestation.configured.source` (type `file`), and the socket flags of
-  `serve`, `issue-session`, `issue-child`, `hook`, `hooks-install` and
-  `self-check`;
+  `serve`, `issue-session`, `issue-child`, `hook process` and `self-check`;
 - an `identity.socket_path` or `--socket` longer than 107 bytes;
 - `github.owner` was never read. `gatekeeper mint --repo owner/name` now refuses
   an owner that differs from it. A bare `--repo name` is resolved against it, and
@@ -1015,6 +1003,90 @@ warning and are not reported twice. The removed `attestation.sidecar`,
 keys: they refuse the load (see "Migrating off the sidecar and OS-user
 providers"). A config with no unknown key writes
 nothing, so a caller that requires an empty stderr from `mint` is unaffected.
+
+## Migrating off the Claude Code hook adapter
+
+Two commands were removed: `gatekeeper hook claude-code <event>` (every event:
+`session-start`, `subagent-start`, `pre-tool-use-bash`, `subagent-stop`,
+`user-prompt-submit`) and `gatekeeper hooks-install`. Running either now exits 1,
+prints one line on stderr that says what to delete or stop calling, writes
+nothing to stdout and touches no state directory or settings file. A runtime
+reads exit 1 from a hook as a non-blocking error, so a registration that was not
+removed does not stop a tool call; it only reports the error on every event until
+it is removed.
+
+An entry whose command has `--compose <path>` is the exception. The adapter ran
+the hook at `<path>` and passed its refusals on. That hook stops running as soon
+as the new version is installed, before any entry is deleted, so register it on
+its own BEFORE you install. The line the removed command prints for such an entry
+names the path.
+
+### Removed flags
+
+| Removed from | Flags |
+|--------------|-------|
+| `hook claude-code` | `--socket`, `--config`, `--state-dir`, `--mode`, `--origin`, `--refresh-below`, `--compose`, `--upstream-timeout`, `--timeout`, `--allow-rewritten`, `--exempt-command`, `--exempt-command-arg`, `--deliver-command` |
+| `hooks-install` | `--runtime`, `--settings`, `--socket`, `--config`, `--state-dir`, `--mode`, `--origin`, `--refresh-below`, `--compose`, `--allow-rewritten`, `--exempt-command`, `--exempt-command-arg`, `--deliver-command`, `--binary`, `--timeout`, `--remove`, `--dry-run` |
+| the live harness (`make live-test`, `cmd/livetest`) | `--runtime-cli` (and the variable `GATEKEEPER_LIVETEST_RUNTIME_CLI`), `--runtime-env`, `--no-runtime`, `--require-runtime`, `--nested-sandbox`, `--runtime-attempts`, `--runtime-timeout` |
+
+The harness no longer drives an agent runtime, so nothing replaces its flags: a
+gate command that still passes one exits non-zero, and the flag has to be deleted
+from it.
+
+### What to do
+
+1. BEFORE you install the new version: if a `PreToolUse` entry's command has
+   `--compose <path>`, register the hook at `<path>` on its own. It stops running
+   when the new version is installed, not when the entry is deleted.
+2. Remove the registrations by hand. In each Claude Code settings file (user,
+   project or local `settings.json`) that registers them, delete the `hooks`
+   entries whose command runs `gatekeeper hook claude-code` (`SessionStart`,
+   `UserPromptSubmit`, `SubagentStart`, `SubagentStop`, `PreToolUse`) and the
+   allow rule `Bash(export CLAGENTIC_IDENTITY_DIR=*)` if it was added. Entries
+   and rules that other tools wrote stay as they are. `hooks-install --remove` no
+   longer does this.
+3. Stop calling `hooks-install` from any script or installer that runs it.
+4. Delete the hook state directory if you like; nothing reads it any more. It is
+   the `--state-dir` in the entries, by default `clagentic-gatekeeper/hooks` under
+   the user cache directory.
+5. Take identity from `attestation.configured` instead (see "Configuring your own
+   attestation source (layer 1)"). A hook of your own, which reads the runtime's
+   payload, exports the subject, the agent id and the session id into the
+   environment of the process that runs `gatekeeper mint`, and the config names
+   those variables:
+
+   ```
+   gatekeeper config set --config <path> \
+     attestation.configured.type=env \
+     attestation.configured.source=<subject variable> \
+     attestation.configured.agent_id_source=<agent id variable> \
+     attestation.configured.session_id_source=<session id variable>
+   ```
+
+   An identity from this layer has grade `harness`. List each subject in the
+   `entitled_identities` of the roles it may mint. A role with
+   `min_grade: workload` refuses it.
+
+`gatekeeper hook process`, `render-agent`, `serve`, `issue-session`,
+`issue-child` and `mint` are unchanged.
+
+### What does each job now
+
+| The adapter did | What does it now |
+|-----------------|------------------|
+| Issued an assertion for each session, and for each subagent whose type the issuer had a definition for | Nothing, for a runtime you start yourself. `mint` takes the identity, with the agent and session ids, from the variables your hook exports, so it needs no assertion to decide or to record. Two things do need one and are not available to such a session: `mint-a2a`, and a role with `min_grade: workload`. A launcher that needs them starts the runtime through `hook process`; `issue-session` and `issue-child` remain for tooling of your own. |
+| Delivered `CLAGENTIC_IDENTITY_DIR` into Bash commands (in `enforce` mode; the default `warn` mode rewrote nothing) | Nothing rewrites a command, and a configured identity needs no delivery: `mint` reads the variables from its own environment, where your hook and runtime put them. A runtime started by a launcher that applies the `hook process` line has the variable in every command it runs. The options that shaped the rewrite (`--mode`, `--deliver-command`, `--exempt-command`, `--exempt-command-arg`, `--allow-rewritten`) have nothing left to act on: no argument is appended to a command and no command is allowed by a hook of gatekeeper, so the runtime's own permission rules apply to every command. |
+| Asked for a new session assertion at a new prompt, when less than `--refresh-below` of the old one was left | Nothing. A configured identity does not expire. An assertion from `hook process` lasts `identity.session_ttl_seconds` (at most and by default 12 hours). After that, a `mint` that verifies assertions refuses it, with no fallback to the configured source, until the runtime is started again. This is accepted because gatekeeper cannot change the environment of a running process. |
+| Asked again after `serve` restarted and its spawn root was removed | Nothing for a running runtime: its directory is gone, so a `mint` that verifies assertions refuses until the runtime is started again. Each `hook process` call after the restart gets a new directory. This is accepted because keeping `identity.spawn_root` somewhere a restart does not remove avoids the loss (see "Running under a service manager"), and a configured identity does not depend on `serve`. |
+| Left a stopped subagent's directory in place until it expired; it removed nothing when the subagent stopped | Unchanged: `serve` removes any delivery directory older than 24 hours, at start and hourly, including ones the adapter left. |
+| Registered itself in a settings file | Nothing. You add and remove the entries of your own hook, so gatekeeper no longer edits a file the runtime owns. |
+| Ran another Bash-rewriting hook first and passed its refusals on (`--compose`) | Nothing, from the moment the new version is installed. Gatekeeper rewrites no command, so there is nothing to combine it with: register that hook on its own before the install (step 1). |
+
+Config: no key was read only by the removed commands, so no key is retired or
+refused by this change. The adapter took its settings from its own command line
+(the state directory, the mode, the refresh interval and the Bash-rewrite
+options). The one setting it could read from a config, `identity.socket_path`, is
+still read by the other client commands.
 
 ## Editing the mint config (`gatekeeper config`)
 

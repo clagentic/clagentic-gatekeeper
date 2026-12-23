@@ -17,13 +17,14 @@ import (
 	"github.com/clagentic/clagentic-gatekeeper/internal/identity"
 )
 
-// selfCheckShapes run the binary's own self-check against the isolated serve and
-// verify a token across a key rotation. They need no runtime CLI.
+// selfCheckShapes run the binary's own self-check against the isolated serve,
+// verify a token across a key rotation and ask a restarted serve for a session.
 func (e *Env) selfCheckShapes() []shape {
 	return []shape{
 		{"self-check/fresh-against-isolated-serve", e.shapeSelfCheckFresh},
 		{"self-check/stale-after-one-byte-of-jwks-changes", e.shapeSelfCheckStale},
 		{"issuer/rotation-old-kid-verifies-unknown-kid-refused", e.shapeRotation},
+		{restartShapeName, e.shapeRestartSpawnRootRemoved},
 	}
 }
 

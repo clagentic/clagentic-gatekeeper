@@ -35,3 +35,31 @@ func TestProcessAdapterAcceptsDrivenAndRefusesHuman(t *testing.T) {
 		t.Fatalf("human origin reached the issuer: %d requests", n)
 	}
 }
+
+// The assignment is placed in a child's environment, so a directory that is not
+// a plain absolute path is withheld rather than escaped.
+func TestProcessAdapterWithholdsAnUndeliverableDirectory(t *testing.T) {
+	fake := newFakeIssuer(t)
+	client := identity.Client{Socket: fake.Socket, Timeout: 2 * time.Second}
+	for name, dir := range map[string]string{
+		"space":        "/srv/spawn/a b",
+		"semicolon":    "/srv/spawn/a;b",
+		"dollar":       "/srv/spawn/$a",
+		"backtick":     "/srv/spawn/`a`",
+		"single quote": "/srv/spawn/a'b",
+		"double quote": `/srv/spawn/a"b`,
+		"brace":        "/srv/spawn/{a}",
+		"glob":         "/srv/spawn/a*",
+		"newline":      "/srv/spawn/a\nb",
+		"relative":     "spawn/a",
+		"not clean":    "/srv/spawn/../a",
+		"final slash":  "/srv/spawn/a/",
+	} {
+		fake.answerDir = dir
+		line, err := ProcessAssignment(client, "example-builder", "")
+		var w *WithheldError
+		if line != "" || !errors.As(err, &w) || w.Reason != ReasonIssuerUnavailable {
+			t.Errorf("%s: line %q, err %v", name, line, err)
+		}
+	}
+}

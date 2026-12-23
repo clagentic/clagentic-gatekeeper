@@ -13,17 +13,15 @@ import (
 	"github.com/clagentic/clagentic-gatekeeper/internal/identity"
 )
 
-// restartShapeName is in the default and --no-runtime sets. It starts only its
-// own isolated serve (own socket, config and spawn root) and never touches the
-// run's shared issuer or a host's.
+// restartShapeName starts only its own isolated serve (own socket, config and
+// spawn root) and never touches the run's shared issuer or a host's.
 const restartShapeName = "hook/serve-restart-spawn-root-removed-reissues"
 
-// shapeRestartSpawnRootRemoved drives the real hook binary against its own serve
-// across a restart that removes the spawn root, as a unit with
-// RuntimeDirectoryPreserve=no does. After it, the session's own Bash call, a new
-// subagent and the Bash call of an agent started before the restart must each
-// deliver a directory that exists and whose assertion verifies against the
-// restarted serve's key set.
+// shapeRestartSpawnRootRemoved asks `hook process` for a session against its own
+// serve, before and after a restart that removes the spawn root, as a unit with
+// RuntimeDirectoryPreserve=no does. The restarted serve must create the root
+// again and deliver a new directory in it whose assertion verifies against the
+// key set that serve published.
 func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 	dir, err := os.MkdirTemp(e.Dir, "rst-")
 	if err != nil {
@@ -38,27 +36,10 @@ func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 	}
 	defer func() { _ = serve.stop() }()
 
-	state := filepath.Join(dir, "state")
-	event := func(name, payload string) error {
-		res, err := e.hook(ctx, false, payload, hookArgsOn(serve.sock, name, state))
-		return silent(name, res, err)
-	}
-	if err := event("session-start", `{"hook_event_name":"SessionStart","session_id":"live-s1","source":"startup","agent_type":"`+defLead+`"}`); err != nil {
-		return err
-	}
-	if err := event("subagent-start", `{"hook_event_name":"SubagentStart","session_id":"live-s1","agent_id":"live-a1","agent_type":"`+defBuilder+`"}`); err != nil {
-		return err
-	}
-	const command = "make build"
-	beforeSession, err := e.bashCallOn(ctx, serve.sock, state, "", true, command)
+	_, before, err := e.hookProcess(ctx, serve.sock, defBuilder)
 	if err != nil {
-		return fmt.Errorf("session call before the restart: %w", err)
+		return fmt.Errorf("session before the restart: %w", err)
 	}
-	beforeAgent, err := e.bashCallOn(ctx, serve.sock, state, "live-a1", true, command)
-	if err != nil {
-		return fmt.Errorf("agent call before the restart: %w", err)
-	}
-
 	if err := serve.stop(); err != nil {
 		return err
 	}
@@ -73,48 +54,22 @@ func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 		return fmt.Errorf("restart serve on the same config and socket: %w", err)
 	}
 
-	sessionDir, err := e.bashCallOn(ctx, serve.sock, state, "", true, command)
+	_, after, err := e.hookProcess(ctx, serve.sock, defBuilder)
 	if err != nil {
-		return fmt.Errorf("session call after the restart: %w", err)
+		return fmt.Errorf("session after the restart: %w", err)
 	}
-	if sessionDir == beforeSession {
-		return fmt.Errorf("the session call delivered the directory from before the restart: %s", sessionDir)
+	if after == before {
+		return fmt.Errorf("the directory from before the restart was delivered again: %s", after)
 	}
-	if err := event("subagent-start", `{"hook_event_name":"SubagentStart","session_id":"live-s1","agent_id":"live-a2","agent_type":"`+defBuilder+`"}`); err != nil {
-		return fmt.Errorf("new subagent after the restart: %w", err)
+	if rel, err := filepath.Rel(serve.spawn, after); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("the directory %s is outside the restarted serve's spawn root", after)
 	}
-	newAgentDir, err := e.bashCallOn(ctx, serve.sock, state, "live-a2", true, command)
+	c, err := verifiedIn(after, *set)
 	if err != nil {
-		return fmt.Errorf("new agent call after the restart: %w", err)
+		return fmt.Errorf("directory after the restart: %w", err)
 	}
-	// agent_id only: the runtime's Bash calls of a subagent may carry no agent_type,
-	// so the stale child is issued again with the type its record stored.
-	oldAgentDir, err := e.bashCallOn(ctx, serve.sock, state, "live-a1", false, command)
-	if err != nil {
-		return fmt.Errorf("call of the agent started before the restart: %w", err)
-	}
-	if oldAgentDir == beforeAgent {
-		return fmt.Errorf("the pre-restart agent was delivered its old directory: %s", oldAgentDir)
-	}
-
-	session, err := verifiedIn(sessionDir, *set)
-	if err != nil {
-		return fmt.Errorf("session directory: %w", err)
-	}
-	if session.Grade != "workload" {
-		return fmt.Errorf("session claims %+v", session)
-	}
-	for _, child := range []struct{ dir, spawn string }{{newAgentDir, "live-a2"}, {oldAgentDir, "live-a1"}} {
-		c, err := verifiedIn(child.dir, *set)
-		if err != nil {
-			return fmt.Errorf("agent %s directory: %w", child.spawn, err)
-		}
-		if c.Grade != "harness" || c.Spawn != child.spawn || c.Sid != session.Sid || c.Act == nil || c.Act.Sub != "agent:"+defBuilder {
-			return fmt.Errorf("agent %s claims %+v against session %+v", child.spawn, c, session)
-		}
-	}
-	if rel, err := filepath.Rel(serve.spawn, sessionDir); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("the session directory %s is outside the restarted serve's spawn root", sessionDir)
+	if c.Grade != "workload" || c.Act == nil || c.Act.Sub != "agent:"+defBuilder {
+		return fmt.Errorf("session claims %+v", c)
 	}
 	return nil
 }
@@ -122,9 +77,6 @@ func (e *Env) shapeRestartSpawnRootRemoved(ctx context.Context) error {
 // verifiedIn reads the assertion in a delivery directory and verifies it against
 // set, the key set a restarted serve published.
 func verifiedIn(dir string, set identity.JWKS) (Claims, error) {
-	if _, err := os.Stat(dir); err != nil {
-		return Claims{}, err
-	}
 	raw, err := os.ReadFile(filepath.Join(dir, identity.DeliveryFile))
 	if err != nil {
 		return Claims{}, err
