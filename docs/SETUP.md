@@ -685,6 +685,14 @@ and it never starts, stops, restarts, enables or disables anything: it runs one
 `systemctl daemon-reload` when a unit file or drop-in changed, and
 `serve-restart` owns the restart.
 
+serve-install does not replace a symlink, since the link would become a regular
+file and its target would keep the old content. When the unit, the drop-in or
+the config it would create or replace is itself a symlink, to an existing file
+or a missing one, it exits non-zero naming that path, with or without
+`--dry-run` or `--force`, and writes nothing. Put the file itself at that path
+in place of the link and run it again. A link the run would not change is read
+through and left as it is. A link in a directory of the path does not matter.
+
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--unit` | `clagentic-gatekeeper.service` | The unit to install or update. |
@@ -725,7 +733,10 @@ and a second run writes nothing.
 
 Before any write, each file the run replaces is copied into the backup directory
 and `manifest.json` records every path, its backup (or `created`) and the sha256
-before and after. The output ends with the backup directory and the revert
+before and after. When a backup or `manifest.json` cannot be written, no file is
+changed, the backup directory this run created is removed (the error names it if
+it cannot be) and the command exits non-zero; a directory that existed before is
+never removed. The output ends with the backup directory and the revert
 command. A write that fails after an earlier one restores what the run wrote and
 reloads before it exits non-zero. Without systemctl the unit step prints one line
 and is skipped with exit 0; the config step still runs when a config is named.
@@ -734,7 +745,11 @@ and is skipped with exit 0; the config step still runs when a config is named.
 file from the manifest, removes every file the run created and runs one
 `daemon-reload`, without a restart. It refuses, writing nothing and exiting
 non-zero, when a target's current sha256 is not the manifest's after-hash (the
-file was edited since the run) unless `--force` is given.
+file was edited since the run) unless `--force` is given. When a path in the
+manifest has become a symlink, it exits non-zero naming it and writes nothing,
+with or without `--force`: put the file itself at that path in place of the link
+and run it again, adding `--force` if its content differs from what the
+serve-install run wrote.
 
 The repository's post-merge steps run
 `serve-install --binary /usr/local/bin/gatekeeper` after the version readback and
@@ -1125,7 +1140,8 @@ it produces, so one list serves both.
 
 1. The file must load through the same loader every command uses. A symlink is
    refused, since a rename would replace the link and not the file it points
-   to. The edited document must load too, and `min_grade` must be a known
+   to; pass the file it points to as `--config` (`config migrate` does the
+   same). The edited document must load too, and `min_grade` must be a known
    grade, or nothing is written.
 2. One line per key, in the order given: `KEY: OLD -> NEW`, or
    `KEY: unchanged (VALUE)`. An absent key reads `(unset)`.

@@ -706,17 +706,18 @@ func writeBackup(path string, data []byte, fi os.FileInfo) (string, error) {
 	return "", errors.New("config: backup: no free backup name")
 }
 
-// writeSynced writes data, gives f mode and, when replaced is not nil, the
-// owner of replaced, then fsyncs and closes f. Mode and owner go through the
-// descriptor, so they reach the file that was opened whatever its name points at
-// by then.
+// writeSynced writes data, gives f the owner of replaced when it is not nil and
+// then mode, and fsyncs and closes f. Callers create f with mode 0600, and the
+// owner goes first so that no group or other bit is set while the file still has
+// the wrong group. Both go through the descriptor, so they reach the file that
+// was opened whatever its name points at by then.
 func writeSynced(f *os.File, data []byte, mode os.FileMode, replaced os.FileInfo) error {
 	_, err := f.Write(data)
-	if err == nil {
-		err = setMode(f, mode)
-	}
 	if err == nil && replaced != nil {
 		err = keepOwner(f, replaced)
+	}
+	if err == nil {
+		err = setMode(f, mode)
 	}
 	if err == nil {
 		err = f.Sync()
