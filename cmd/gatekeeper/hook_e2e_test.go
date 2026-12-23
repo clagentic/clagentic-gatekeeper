@@ -262,27 +262,50 @@ func TestRemovedHookAdapterCommands(t *testing.T) {
 		hookLine    = `gatekeeper hook claude-code was removed: delete the hook entries whose command runs "gatekeeper hook claude-code" from the Claude Code settings files that register it (user, project or local settings.json); see docs/SETUP.md, "Migrating off the Claude Code hook adapter"`
 		installLine = `gatekeeper hooks-install was removed and edits nothing: stop calling it from any script or installer that runs it, and delete by hand the entries it wrote earlier to the Claude Code settings.json; see docs/SETUP.md, "Migrating off the Claude Code hook adapter"`
 	)
+	// A program an old entry ran through --compose. It leaves a file behind if
+	// anything runs it.
+	ran := filepath.Join(work, "guard-ran")
+	guard := filepath.Join(work, "guard.sh")
+	if err := os.WriteFile(guard, []byte("#!/bin/sh\n: > '"+ran+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	composed := func(args ...string) []string {
+		return append([]string{"hook", "claude-code", "pre-tool-use-bash"}, args...)
+	}
+	named := `"` + guard + `"`
 	for _, c := range []struct {
 		name  string
 		stdin string
 		args  []string
+		// composed is the quoted path the line also names, when it names one.
+		composed string
 	}{
-		{"session-start", `{"hook_event_name":"SessionStart","session_id":"s1"}`, []string{"hook", "claude-code", "session-start", "--socket", "/x", "--state-dir", state}},
-		{"subagent-start", `{"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"a1"}`, []string{"hook", "claude-code", "subagent-start", "--socket", "/x", "--state-dir", state}},
-		{"pre-tool-use-bash", bashPayload, []string{"hook", "claude-code", "pre-tool-use-bash", "--socket", "/x", "--state-dir", state, "--mode", "enforce"}},
-		{"user-prompt-submit", `{"session_id":"s1"}`, []string{"hook", "claude-code", "user-prompt-submit", "--socket", "/x", "--state-dir", state, "--refresh-below", "10m"}},
-		{"subagent-stop", `{"session_id":"s1","agent_id":"a1"}`, []string{"hook", "claude-code", "subagent-stop", "--socket", "/x", "--state-dir", state}},
-		{"no event, no stdin", "", []string{"hook", "claude-code"}},
-		{"unknown event, no stdin", "", []string{"hook", "claude-code", "no-such-event", "--state-dir", state}},
-		{"hooks-install", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--socket", "/x", "--state-dir", state, "--binary", "/opt/gk/gatekeeper"}},
-		{"hooks-install --remove", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--remove"}},
-		{"hooks-install --dry-run", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--socket", "/x", "--dry-run"}},
-		{"hooks-install into a new file", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", absentSettings, "--socket", "/x"}},
-		{"hooks-install with no flags", "", []string{"hooks-install"}},
+		{"session-start", `{"hook_event_name":"SessionStart","session_id":"s1"}`, []string{"hook", "claude-code", "session-start", "--socket", "/x", "--state-dir", state}, ""},
+		{"subagent-start", `{"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"a1"}`, []string{"hook", "claude-code", "subagent-start", "--socket", "/x", "--state-dir", state}, ""},
+		{"pre-tool-use-bash", bashPayload, []string{"hook", "claude-code", "pre-tool-use-bash", "--socket", "/x", "--state-dir", state, "--mode", "enforce"}, ""},
+		{"user-prompt-submit", `{"session_id":"s1"}`, []string{"hook", "claude-code", "user-prompt-submit", "--socket", "/x", "--state-dir", state, "--refresh-below", "10m"}, ""},
+		{"subagent-stop", `{"session_id":"s1","agent_id":"a1"}`, []string{"hook", "claude-code", "subagent-stop", "--socket", "/x", "--state-dir", state}, ""},
+		{"no event, no stdin", "", []string{"hook", "claude-code"}, ""},
+		{"unknown event, no stdin", "", []string{"hook", "claude-code", "no-such-event", "--state-dir", state}, ""},
+		{"--compose and its value", bashPayload, composed("--compose", guard, "--upstream-timeout", "5s", "--socket", "/x"), named},
+		{"--compose=value", bashPayload, composed("--socket", "/x", "--compose="+guard), named},
+		{"-compose and its value", bashPayload, composed("-compose", guard), named},
+		{"-compose=value", bashPayload, composed("-compose=" + guard), named},
+		{"--compose with no value", bashPayload, composed("--socket", "/x", "--compose"), ""},
+		{"--compose with an empty value", bashPayload, composed("--compose=", "--socket", "/x"), ""},
+		{"--compose path with control characters", bashPayload, composed("--compose", "/opt/a\x1b[2J\nb"), `"/opt/a\x1b[2J\nb"`},
+		{"hooks-install", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--socket", "/x", "--state-dir", state, "--binary", "/opt/gk/gatekeeper"}, ""},
+		{"hooks-install --remove", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--remove"}, ""},
+		{"hooks-install --dry-run", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", settings, "--socket", "/x", "--dry-run"}, ""},
+		{"hooks-install into a new file", "", []string{"hooks-install", "--runtime", "claude-code", "--settings", absentSettings, "--socket", "/x"}, ""},
+		{"hooks-install with no flags", "", []string{"hooks-install"}, ""},
 	} {
 		want := hookLine
 		if c.args[0] == "hooks-install" {
 			want = installLine
+		}
+		if c.composed != "" {
+			want += "; the hook at " + c.composed + ", which this entry ran through --compose, no longer runs since the new version was installed and has to be registered on its own"
 		}
 		r := runBinary(t, c.stdin, bin, c.args...)
 		if r.code != 1 || r.stdout != "" || r.stderr != want+"\n" {
@@ -291,6 +314,9 @@ func TestRemovedHookAdapterCommands(t *testing.T) {
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Errorf("a removed command created the state directory: %v", err)
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Errorf("the program named by --compose was run: %v", err)
 	}
 	if got, err := os.ReadFile(settings); err != nil || !bytes.Equal(got, original) {
 		t.Errorf("the settings file changed: %q %v", got, err)

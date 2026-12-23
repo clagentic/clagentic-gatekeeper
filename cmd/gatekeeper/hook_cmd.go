@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/clagentic/clagentic-gatekeeper/internal/hook"
@@ -26,6 +27,27 @@ const (
 	removedInstallNote = `gatekeeper hooks-install was removed and edits nothing: stop calling it from any script or installer that runs it, and delete by hand the entries it wrote earlier to the Claude Code settings.json; see docs/SETUP.md, "Migrating off the Claude Code hook adapter"`
 )
 
+// removedHookLine is removedHookNote, plus a warning when the entry had the
+// adapter run another hook through --compose: that hook no longer runs, and its
+// refusals with it. The path is quoted so that no control character in it
+// reaches a terminal; it is only printed, never opened or run.
+func removedHookLine(args []string) string {
+	for i, a := range args {
+		name, path, joined := strings.Cut(a, "=")
+		if name != "--compose" && name != "-compose" {
+			continue
+		}
+		if !joined && i+1 < len(args) {
+			path = args[i+1]
+		}
+		if path != "" {
+			return removedHookNote + fmt.Sprintf("; the hook at %q, which this entry ran through --compose, no longer runs since the new version was installed and has to be registered on its own", path)
+		}
+		break
+	}
+	return removedHookNote
+}
+
 // explicitSocket resolves the issuer socket for a client that must not guess:
 // the flag, else identity.socket_path from the config, else an error. Unlike
 // issue-session it has no built-in default, so a launcher can never quietly
@@ -46,7 +68,7 @@ func runHook(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "claude-code":
-		fmt.Fprintln(stderr, removedHookNote)
+		fmt.Fprintln(stderr, removedHookLine(args[1:]))
 		return 1
 	case "process":
 		if err := runHookProcess(args[1:], stdout); err != nil {
