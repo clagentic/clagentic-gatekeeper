@@ -4,6 +4,7 @@ package hook
 
 import (
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -33,6 +34,32 @@ func TestProcessAdapterAcceptsDrivenAndRefusesHuman(t *testing.T) {
 	}
 	if n := len(fake.sessionRequests()); n != 1 {
 		t.Fatalf("human origin reached the issuer: %d requests", n)
+	}
+}
+
+// An issuer that accepts the request and holds its answer cannot hold the caller
+// past the client's timeout.
+func TestProcessAdapterIsBoundedByTheClientTimeout(t *testing.T) {
+	const hold, bound = 20 * time.Second, 10 * time.Second
+	fake := newFakeIssuer(t)
+	fake.mu.Lock()
+	fake.answerAfter = hold
+	fake.mu.Unlock()
+	client := identity.Client{Socket: fake.Socket, Timeout: 300 * time.Millisecond}
+
+	start := time.Now()
+	line, err := ProcessAssignment(client, "example-builder", "")
+	if took := time.Since(start); took > bound {
+		t.Errorf("a slow issuer held the call for %s", took)
+	}
+	var w *WithheldError
+	if line != "" || !errors.As(err, &w) || w.Reason != ReasonIssuerUnavailable {
+		t.Fatalf("line %q, err %v", line, err)
+	}
+	// An unreachable issuer gives the same reason; only a timeout shows this one.
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("err = %v, want a timeout", err)
 	}
 }
 

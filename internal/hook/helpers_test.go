@@ -30,6 +30,9 @@ type fakeIssuer struct {
 	// answerDir, when set, is reported as the delivery directory as it stands,
 	// with nothing created for it.
 	answerDir string
+	// answerAfter holds every answer back this long, or until the test ends.
+	answerAfter time.Duration
+	release     chan struct{}
 }
 
 func newFakeIssuer(t *testing.T) *fakeIssuer {
@@ -39,7 +42,7 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(base) })
-	f := &fakeIssuer{t: t, root: filepath.Join(base, "spawn")}
+	f := &fakeIssuer{t: t, root: filepath.Join(base, "spawn"), release: make(chan struct{})}
 	if err := os.Mkdir(f.root, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +56,24 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
+	// Runs before the close above, so no handler outlives the test.
+	t.Cleanup(func() { close(f.release) })
 	return f
 }
 
 func (f *fakeIssuer) session(w http.ResponseWriter, r *http.Request) {
 	var req identity.SessionRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	f.mu.Lock()
+	hold := f.answerAfter
+	f.mu.Unlock()
+	if hold > 0 {
+		select {
+		case <-time.After(hold):
+		case <-f.release:
+			return
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sessions = append(f.sessions, req)
