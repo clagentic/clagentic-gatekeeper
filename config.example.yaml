@@ -105,7 +105,8 @@ attestation:
 #
 # Gatekeeper ships five reference roles (builder/reviewer/merger/security/reader)
 # whose permission sets are defined in docs/ROLES.md. You may override or extend
-# them here without forking code.
+# them here without forking code. A role with a permissions map is minted with
+# exactly that map: the built-in optional permissions are not added.
 #
 # To add a custom role:
 #   1. Register a GitHub App with the desired permission set.
@@ -164,6 +165,10 @@ roles:
     app_slug: your-reviewer-app-slug
     app_slug_path: secret/gatekeeper/reviewer/app-slug
 
+  # Built-in set: contents:write and pull_requests:write, plus checks:read and
+  # statuses:read when the App holds them (needed to read CI results on a private
+  # repository). Without them the token is still minted and stderr and the mint
+  # record name what it lacks. See docs/ROLES.md, "Optional permissions".
   merger:
     app_id_path: secret/gatekeeper/merger/app-id
     installation_id_path: secret/gatekeeper/merger/installation-id
