@@ -97,7 +97,7 @@ func TestRunMint_OptionalPermissions(t *testing.T) {
 		permissions string // a permissions block in the config, inline YAML
 		answers     []ghAnswer
 		wantAsked   []map[string]string
-		wantStderr  string // the whole of stderr
+		wantStderr  string // stderr after the audit line every one of these mints writes
 		wantMissing []string
 		wantErr     []string
 	}{
@@ -171,8 +171,9 @@ roles:
 				if got := g.requests(); !reflect.DeepEqual(got, tc.wantAsked) {
 					t.Errorf("json=%v: requests asked %v, want %v", asJSON, got, tc.wantAsked)
 				}
-				if res.stderr != tc.wantStderr {
-					t.Errorf("json=%v: stderr = %q, want %q", asJSON, res.stderr, tc.wantStderr)
+				audit, rest, _ := strings.Cut(res.stderr, "\n")
+				if !strings.HasPrefix(audit, "mint audit: ") || rest != tc.wantStderr {
+					t.Errorf("json=%v: stderr = %q, want the audit line then %q", asJSON, res.stderr, tc.wantStderr)
 				}
 				switch {
 				case tc.wantErr != nil:
@@ -196,7 +197,7 @@ roles:
 						keys = append(keys, k)
 					}
 					slices.Sort(keys)
-					if want := []string{"expires_at", "identity", "token"}; !slices.Equal(keys, want) || out["token"] != recToken {
+					if want := []string{"app_slug", "expires_at", "identity", "token"}; !slices.Equal(keys, want) || out["token"] != recToken {
 						t.Errorf("stdout = %q, want keys %v", res.stdout, want)
 					}
 				case res.stdout != recToken+"\n":
