@@ -86,9 +86,12 @@ type Record struct {
 	Status               int               `json:"status,omitempty"`
 	RequestID            string            `json:"request_id,omitempty"`
 	GrantedPermissions   map[string]string `json:"permissions,omitempty"`
-	RepositorySelection  string            `json:"repository_selection,omitempty"`
-	ExpiresAt            string            `json:"expires_at,omitempty"`
-	TokenFingerprint     string            `json:"token_fingerprint,omitempty"`
+	// MissingOptionalPermissions names the optional permissions of the role
+	// that the token does not hold.
+	MissingOptionalPermissions []string `json:"missing_optional_permissions,omitempty"`
+	RepositorySelection        string   `json:"repository_selection,omitempty"`
+	ExpiresAt                  string   `json:"expires_at,omitempty"`
+	TokenFingerprint           string   `json:"token_fingerprint,omitempty"`
 }
 
 // Fingerprint is the first 16 hex characters of sha256(token). It identifies a

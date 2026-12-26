@@ -8,7 +8,10 @@
 // scope-string renderer is the next consumer: see lr-bb2f.
 package roles
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+)
 
 // Permission is a GitHub installation permission level: "read" or "write".
 // These two values cover all providers supported today (GitHub read/write maps
@@ -29,6 +32,10 @@ type Role struct {
 	// "deployments", ...). The mapping to provider-specific strings is the
 	// responsibility of the Renderer, not the Role.
 	Permissions map[string]Permission
+	// Optional is requested beside Permissions but a token without it is still
+	// minted: the App may not have been granted it. Keys never repeat those of
+	// Permissions.
+	Optional map[string]Permission
 }
 
 // reference holds the five shipped roles. It is the reference model, not a
@@ -49,6 +56,13 @@ var reference = map[string]map[string]Permission{
 	"reader": {"contents": Read, "pull_requests": Read, "issues": Read},
 }
 
+// referenceOptional holds the optional permissions of the reference roles. A
+// merge is gated on the CI result, which a private repository serves only to a
+// token holding these two reads.
+var referenceOptional = map[string]map[string]Permission{
+	"merger": {"checks": Read, "statuses": Read},
+}
+
 // IsReference reports whether name is one of the five shipped reference roles
 // (builder, reviewer, merger, security, reader). Callers that must distinguish
 // a reference role from a purely config-defined role use this rather than
@@ -61,7 +75,8 @@ func IsReference(name string) bool {
 // Registry resolves role definitions. Built from the reference roles plus any
 // roles declared in config. No deployment-specific data lives here.
 type Registry struct {
-	defs map[string]map[string]Permission
+	defs     map[string]map[string]Permission
+	optional map[string]map[string]Permission
 }
 
 // NewRegistry returns a registry seeded with the reference roles. Extra roles
@@ -69,18 +84,21 @@ type Registry struct {
 func NewRegistry() *Registry {
 	defs := make(map[string]map[string]Permission, len(reference))
 	for name, perms := range reference {
-		copyPerms := make(map[string]Permission, len(perms))
-		for k, v := range perms {
-			copyPerms[k] = v
-		}
-		defs[name] = copyPerms
+		defs[name] = maps.Clone(perms)
 	}
-	return &Registry{defs: defs}
+	optional := make(map[string]map[string]Permission, len(referenceOptional))
+	for name, perms := range referenceOptional {
+		optional[name] = maps.Clone(perms)
+	}
+	return &Registry{defs: defs, optional: optional}
 }
 
 // Add registers or overrides a role definition (e.g. a custom role from config).
+// The role is then exactly perms: a reference role's optional permissions do not
+// carry over to an override.
 func (r *Registry) Add(name string, perms map[string]Permission) {
 	r.defs[name] = perms
+	delete(r.optional, name)
 }
 
 // Resolve returns the Role for name, or an error if unknown.
@@ -89,7 +107,7 @@ func (r *Registry) Resolve(name string) (Role, error) {
 	if !ok {
 		return Role{}, fmt.Errorf("unknown role %q", name)
 	}
-	return Role{Name: name, Permissions: perms}, nil
+	return Role{Name: name, Permissions: perms, Optional: r.optional[name]}, nil
 }
 
 // GitHubPermissions renders the role's permissions as the string map the GitHub

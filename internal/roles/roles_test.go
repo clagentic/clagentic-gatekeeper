@@ -236,8 +236,9 @@ func TestReferenceRoleGitHubPermissionsIdentical(t *testing.T) {
 	reg := roles.NewRegistry()
 
 	cases := []struct {
-		name string
-		want map[string]string
+		name         string
+		want         map[string]string
+		wantOptional map[string]roles.Permission
 	}{
 		{
 			name: "builder",
@@ -248,8 +249,9 @@ func TestReferenceRoleGitHubPermissionsIdentical(t *testing.T) {
 			want: map[string]string{"pull_requests": "write", "contents": "read"},
 		},
 		{
-			name: "merger",
-			want: map[string]string{"contents": "write", "pull_requests": "write"},
+			name:         "merger",
+			want:         map[string]string{"contents": "write", "pull_requests": "write"},
+			wantOptional: map[string]roles.Permission{"checks": roles.Read, "statuses": roles.Read},
 		},
 		{
 			name: "security",
@@ -271,6 +273,9 @@ func TestReferenceRoleGitHubPermissionsIdentical(t *testing.T) {
 			got := role.GitHubPermissions()
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("GitHubPermissions() = %v, want %v", got, tc.want)
+			}
+			if !reflect.DeepEqual(role.Optional, tc.wantOptional) {
+				t.Errorf("Optional = %v, want %v", role.Optional, tc.wantOptional)
 			}
 		})
 	}

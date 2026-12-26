@@ -1285,12 +1285,13 @@ mints happened".
 | `app_slug` | the App slug read from the broker |
 | `installation_id` | the installation id read from the broker |
 | `requested_repositories` | the repositories the token was scoped to (`[]` for all) |
-| `requested_permissions` | the permissions gatekeeper asked GitHub for |
+| `requested_permissions` | the permissions gatekeeper asked GitHub for, [optional ones](ROLES.md#optional-permissions) included, also when a second request left them out |
 | `outcome` | `ok` or `error` |
 | `failure_category` | on error only, see below |
 | `status` | the HTTP status GitHub answered with |
 | `request_id` | GitHub's `X-GitHub-Request-Id`, the handle GitHub support looks a call up by |
 | `permissions` | on success, the permissions GitHub actually granted |
+| `missing_optional_permissions` | on success, the [optional permissions](ROLES.md#optional-permissions) of the role the token does not hold; left out when none is missing |
 | `repository_selection` | on success, `all` or `selected`, as GitHub returned it |
 | `expires_at` | on success, when the token expires |
 | `token_fingerprint` | on success, the first 16 hex characters of the SHA-256 of the token |

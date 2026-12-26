@@ -28,6 +28,7 @@ package mint
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -219,7 +220,8 @@ type Result struct {
 // roleName, reads the role's App credentials from the broker, verifies the
 // resolved App's slug matches the role's configured binding, and returns a
 // short-lived installation token narrowed to the role's permissions and the
-// requested repositories. The App private key never leaves this call.
+// requested repositories. A role's optional permissions are asked for too, and
+// the token names those it lacks. The App private key never leaves this call.
 //
 // Every failure mode here is fail-closed: an unresolvable identity, an
 // identity not entitled to the role, or a missing/mismatched App-slug
@@ -320,7 +322,14 @@ func (s *Service) mintCore(ctx context.Context, roleName string, repos []string,
 	if renderer == nil {
 		renderer = roles.DefaultGitHubRenderer
 	}
-	tr.permissions = renderer.RenderPermissions(role)
+	required := renderer.RenderPermissions(role)
+	var optional map[string]string
+	if len(role.Optional) > 0 {
+		optional = renderer.RenderPermissions(roles.Role{Name: role.Name, Permissions: role.Optional})
+	}
+	// The record names everything asked for, optional permissions included.
+	tr.permissions = maps.Clone(required)
+	maps.Copy(tr.permissions, optional)
 
 	appID, err := s.Broker.Get(ctx, binding.AppIDPath)
 	if err != nil {
@@ -353,13 +362,14 @@ func (s *Service) mintCore(ctx context.Context, roleName string, repos []string,
 		mintFn = githubapp.Mint
 	}
 	token, err := mintFn(ctx, githubapp.MintRequest{
-		APIBase:        s.APIBase,
-		AppID:          appID,
-		InstallationID: installID,
-		PrivateKeyPEM:  privateKey,
-		Permissions:    renderer.RenderPermissions(role),
-		Repositories:   repos,
-		TTL:            s.TTL,
+		APIBase:             s.APIBase,
+		AppID:               appID,
+		InstallationID:      installID,
+		PrivateKeyPEM:       privateKey,
+		Permissions:         required,
+		OptionalPermissions: optional,
+		Repositories:        repos,
+		TTL:                 s.TTL,
 	})
 	if err != nil {
 		return githubapp.Token{}, err

@@ -92,6 +92,7 @@ func (s *Service) buildRecord(roleName string, repos []string, tr *trace, token 
 	rec.Status = token.Status
 	rec.RequestID = token.RequestID
 	rec.GrantedPermissions = token.Permissions
+	rec.MissingOptionalPermissions = token.MissingOptional
 	rec.RepositorySelection = token.RepositorySelection
 	if !token.ExpiresAt.IsZero() {
 		rec.ExpiresAt = token.ExpiresAt.UTC().Format(time.RFC3339)

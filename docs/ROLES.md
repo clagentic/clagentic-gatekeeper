@@ -41,8 +41,40 @@ Purpose: land work. Merges PRs and pushes the default branch.
 |---------------------|---------|---------------------------------------------------|
 | `contents`          | `write` | Including the protected default branch.            |
 | `pull_requests`     | `write` | Including the merge action.                        |
+| `checks`            | `read`  | Optional. Read the check runs of a commit.         |
+| `statuses`          | `read`  | Optional. Read the commit status.                  |
+
+A private repository serves the CI result only to a token holding the two reads;
+a public one serves it without them. Grant the merger App `Checks: read` and
+`Commit statuses: read`, and approve the change on the installation. See
+[Optional permissions](#optional-permissions) for an App without them.
 
 The default-branch ruleset's push restriction should name **only** the merger App.
+
+## Optional permissions
+
+A reference role can carry optional permissions beside its required ones. Today
+only `merger` does (`checks: read`, `statuses: read`).
+
+- A mint asks for the required and optional permissions in one request.
+- If GitHub refuses that request with HTTP 403, or with an HTTP 422 other than
+  "repository not accessible to the installation", gatekeeper sends exactly one
+  further request for the required permissions only. A 5xx or transport failure
+  gets no second request. If both requests are refused, the mint fails with the
+  second error.
+- If GitHub answers success but grants less than asked, that token is used as it
+  is.
+
+When the token lacks an optional permission, `mint` writes one line to stderr
+naming it (with GitHub's status and request id if the first request was refused)
+and the [mint record](SETUP.md#the-mint-record) carries it in
+`missing_optional_permissions`. A refusal does not show which permission caused
+it, so all optional ones are reported as left out. Stdout and the exit code are
+the same as for a full grant.
+
+Optional permissions belong to the built-in role. A role with a `permissions:`
+block in the config, `merger` included, is minted with exactly that block, in one
+request.
 
 ## security
 
@@ -242,7 +274,8 @@ or the GitHub renderer.
 The five reference roles (builder/reviewer/merger/security/reader) are pre-seeded from code.
 You may override their permission set in `config.yaml` using the same
 `permissions:` block — the config-supplied set wins. Omitting `permissions:`
-for a reference role uses the built-in table above.
+for a reference role uses the built-in table above, including its
+[optional permissions](#optional-permissions).
 
 Note: a role binding (`app_id_path` / `installation_id_path` / `private_key_path`)
 with no resolvable permission set (neither a `permissions:` block nor a matching

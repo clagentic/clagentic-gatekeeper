@@ -18,9 +18,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	neturl "net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +47,10 @@ import (
 // "all" or "selected" repositories, the HTTP status and the X-GitHub-Request-Id.
 // They are additive and exist so a later write denial can be explained from the
 // grant rather than from the request. RequestID is empty when GitHub sent none.
+//
+// MissingOptional names, sorted, the optional permissions the token does not
+// hold. Refusal is GitHub's answer to the first request when the token comes
+// from a second one that left the optional permissions out, else nil.
 type Token struct {
 	Value               string
 	ExpiresAt           time.Time
@@ -53,6 +59,8 @@ type Token struct {
 	RepositorySelection string
 	Status              int
 	RequestID           string
+	MissingOptional     []string
+	Refusal             *APIError
 }
 
 // MintRequest narrows an installation token to a role's permissions and repos.
@@ -62,8 +70,11 @@ type MintRequest struct {
 	InstallationID string            // installation ID on the target org (from broker)
 	PrivateKeyPEM  string            // App private key PEM (from broker) — never logged
 	Permissions    map[string]string // role-narrowed permissions
-	Repositories   []string          // repo names to scope the token to (may be empty = all)
-	TTL            time.Duration     // requested lifetime; GitHub caps at 1h
+	// OptionalPermissions are asked for with Permissions and given up, in one
+	// further request, when GitHub refuses the combined set.
+	OptionalPermissions map[string]string
+	Repositories        []string      // repo names to scope the token to (may be empty = all)
+	TTL                 time.Duration // requested lifetime; GitHub caps at 1h
 }
 
 const maxJWTLifetime = 10 * time.Minute
@@ -71,6 +82,8 @@ const maxJWTLifetime = 10 * time.Minute
 // Mint signs the App JWT and calls
 // POST {APIBase}/app/installations/{InstallationID}/access_tokens
 // with the narrowed permissions and repositories, returning the scoped token.
+// With OptionalPermissions set, a refusal that can be tied to permissions is
+// followed by one request for Permissions alone.
 func Mint(ctx context.Context, req MintRequest) (Token, error) {
 	appID, err := strconv.ParseInt(req.AppID, 10, 64)
 	if err != nil {
@@ -102,7 +115,68 @@ func Mint(ctx context.Context, req MintRequest) (Token, error) {
 		return Token{}, fmt.Errorf("sign JWT: %w", err)
 	}
 
-	return exchangeToken(ctx, req.APIBase, installationID, jwt, req.Permissions, req.Repositories)
+	return exchangeWithOptional(ctx, req, installationID, jwt)
+}
+
+// exchangeWithOptional asks for the required and optional permissions together
+// and reports which optional ones the returned token lacks.
+func exchangeWithOptional(ctx context.Context, req MintRequest, installationID int64, jwt string) (Token, error) {
+	if len(req.OptionalPermissions) == 0 {
+		return exchangeToken(ctx, req.APIBase, installationID, jwt, req.Permissions, req.Repositories)
+	}
+
+	all := make(map[string]string, len(req.Permissions)+len(req.OptionalPermissions))
+	maps.Copy(all, req.OptionalPermissions)
+	maps.Copy(all, req.Permissions)
+
+	token, err := exchangeToken(ctx, req.APIBase, installationID, jwt, all, req.Repositories)
+	if err == nil {
+		// An answer with no permissions object says nothing about the grant,
+		// so nothing is reported missing from it.
+		if token.Permissions != nil {
+			token.MissingOptional = notGranted(req.OptionalPermissions, token.Permissions)
+		}
+		return token, nil
+	}
+
+	refusal := permissionRefusal(err)
+	if refusal == nil {
+		return Token{}, err
+	}
+	token, err = exchangeToken(ctx, req.APIBase, installationID, jwt, req.Permissions, req.Repositories)
+	if err != nil {
+		return Token{}, err
+	}
+	token.MissingOptional = slices.Sorted(maps.Keys(req.OptionalPermissions))
+	token.Refusal = refusal
+	return token, nil
+}
+
+// permissionRefusal returns err's answer when it can be tied to the permissions
+// asked for: a 403, or a 422. The repository 422 has its own error type, so it
+// never matches.
+func permissionRefusal(err error) *APIError {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return nil
+	}
+	if apiErr.Status != http.StatusForbidden && apiErr.Status != http.StatusUnprocessableEntity {
+		return nil
+	}
+	return apiErr
+}
+
+// notGranted returns, sorted, the names in asked that granted does not hold at
+// the asked level or above.
+func notGranted(asked, granted map[string]string) []string {
+	var missing []string
+	for name, level := range asked {
+		if got := granted[name]; got != level && got != "write" {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 // parseRSAPrivateKey decodes a PEM-encoded RSA private key (PKCS#1 or PKCS#8).

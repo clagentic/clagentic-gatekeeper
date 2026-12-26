@@ -23,6 +23,7 @@ import (
 	"github.com/clagentic/clagentic-gatekeeper/internal/broker"
 	"github.com/clagentic/clagentic-gatekeeper/internal/config"
 	"github.com/clagentic/clagentic-gatekeeper/internal/deadline"
+	"github.com/clagentic/clagentic-gatekeeper/internal/githubapp"
 	"github.com/clagentic/clagentic-gatekeeper/internal/mint"
 	"github.com/clagentic/clagentic-gatekeeper/internal/roles"
 )
@@ -296,6 +297,7 @@ func runMint(args []string) error {
 		return fmt.Errorf("mint: %w", err)
 	}
 	token := res.Token
+	reportMissingOptional(os.Stderr, token)
 
 	if *jsonOutput {
 		out := mintResult{
@@ -317,6 +319,21 @@ func runMint(args []string) error {
 	// unaffected by AppSlug's existence (lr-dbe5d4 backward-compat contract).
 	fmt.Println(token.Value)
 	return nil
+}
+
+// reportMissingOptional writes one line when the token lacks optional
+// permissions of its role. A refusal does not say which permission caused it,
+// so the line says only that they were left out.
+func reportMissingOptional(w io.Writer, token githubapp.Token) {
+	if len(token.MissingOptional) == 0 {
+		return
+	}
+	names := strings.Join(token.MissingOptional, ", ")
+	if r := token.Refusal; r != nil {
+		fmt.Fprintf(w, "mint: optional permissions left out of the token: %s (GitHub refused the first request: HTTP %d, request id %s)\n", names, r.Status, r.RequestID)
+		return
+	}
+	fmt.Fprintf(w, "mint: optional permissions not in the token: %s\n", names)
 }
 
 // a2aMintResult is the structured mint-a2a output emitted with --json. The
