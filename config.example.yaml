@@ -219,6 +219,24 @@ roles:
   #   app_slug: your-releaser-app-slug
   #   app_slug_path: secret/gatekeeper/releaser/app-slug
 
+  # A "repository-creator" role on the same App as merger: the same broker paths
+  # and app_slug, with its own permissions and its own entitled identities. Each
+  # token is narrowed to its own role, so merger tokens cannot create
+  # repositories. Read docs/ROLES.md, "A second role on the same App", before
+  # enabling it.
+  #
+  # repository-creator:
+  #   app_id_path: secret/gatekeeper/merger/app-id
+  #   installation_id_path: secret/gatekeeper/merger/installation-id
+  #   private_key_path: secret/gatekeeper/merger/private-key
+  #   permissions:
+  #     repository_creation: write
+  #     contents: read
+  #   entitled_identities:
+  #     - your-repository-creator-agent-identity
+  #   app_slug: your-merger-app-slug
+  #   app_slug_path: secret/gatekeeper/merger/app-slug
+
 # A2A caller entitlement mapping (lr-0ae541) — OPTIONAL and OFF BY DEFAULT.
 #
 # This is a SEPARATE mapping from `roles:` above. `roles:` (internal/mint)
