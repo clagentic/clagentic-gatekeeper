@@ -29,18 +29,19 @@ func refused(status int, message string) ghAnswer {
 	return ghAnswer{status, `{"message":"` + message + `"}`}
 }
 
-// scriptedGitHub answers token requests in order and keeps the permissions each
-// one asked for.
+// scriptedGitHub answers token requests in order and keeps the permissions and
+// repositories each one asked for.
 type scriptedGitHub struct {
 	mu      sync.Mutex
 	answers []ghAnswer
 	asked   []map[string]string
+	repos   [][]string
 }
 
 func (g *scriptedGitHub) script(answers []ghAnswer) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.answers, g.asked = answers, nil
+	g.answers, g.asked, g.repos = answers, nil, nil
 }
 
 func (g *scriptedGitHub) requests() []map[string]string {
@@ -49,14 +50,22 @@ func (g *scriptedGitHub) requests() []map[string]string {
 	return g.asked
 }
 
+func (g *scriptedGitHub) repositories() [][]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.repos
+}
+
 func (g *scriptedGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Permissions map[string]string `json:"permissions"`
+		Permissions  map[string]string `json:"permissions"`
+		Repositories []string          `json:"repositories"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.asked = append(g.asked, body.Permissions)
+	g.repos = append(g.repos, body.Repositories)
 	answer := ghAnswer{http.StatusTeapot, `{"message":"unscripted request"}`}
 	if n := len(g.asked); n <= len(g.answers) {
 		answer = g.answers[n-1]
@@ -223,6 +232,85 @@ roles:
 				if !reflect.DeepEqual(rec.Requested, tc.wantAsked[0]) {
 					t.Errorf("record requested %v, want %v", rec.Requested, tc.wantAsked[0])
 				}
+			}
+		})
+	}
+}
+
+// Two roles on the same App: each token carries only its own role's permissions,
+// and entitlement is checked per role.
+func TestRunMint_TwoRolesOneApp(t *testing.T) {
+	g := &scriptedGitHub{}
+	srv := httptest.NewServer(g)
+	t.Cleanup(srv.Close)
+
+	t.Setenv(recAppIDEnv, "12345")
+	t.Setenv(recInstallEnv, "67890")
+	t.Setenv(recKeyEnv, generateTestPEM(t))
+	t.Setenv(recSlugEnv, "record-app")
+	t.Setenv(recIdentEnv, recIdentity)
+
+	role := func(name, identity, extra string) string {
+		return `
+  ` + name + `:
+    app_id_path: ` + recAppIDEnv + `
+    installation_id_path: ` + recInstallEnv + `
+    private_key_path: ` + recKeyEnv + `
+    entitled_identities:
+      - ` + identity + `
+    app_slug: record-app
+    app_slug_path: ` + recSlugEnv + extra
+	}
+
+	for _, tc := range []struct {
+		name      string
+		role      string
+		creator   string // identity entitled to repository-creator
+		wantAsked []map[string]string
+		wantRepos [][]string
+		wantErr   string
+	}{
+		{name: "creator gets exactly its block on one repository", role: "repository-creator", creator: recIdentity,
+			wantAsked: []map[string]string{{"repository_creation": "write", "contents": "read"}},
+			wantRepos: [][]string{{"service-template"}}},
+		{name: "merger never asks to create", role: "merger", creator: recIdentity,
+			wantAsked: []map[string]string{{"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read"}},
+			wantRepos: [][]string{{"service-template"}}},
+		{name: "not entitled to creator", role: "repository-creator", creator: "another-caller",
+			wantErr: "not entitled to this role"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := writeTempConfig(t, `
+github:
+  owner: testorg
+  api_base: `+srv.URL+`
+broker:
+  type: env
+attestation:
+  configured:
+    type: env
+    source: `+recIdentEnv+`
+roles:`+role("merger", recIdentity, "")+
+				role("repository-creator", tc.creator, `
+    permissions:
+      repository_creation: write
+      contents: read
+`))
+			g.script([]ghAnswer{granted(`{"contents":"write","pull_requests":"write","checks":"read","statuses":"read"}`)})
+
+			res := runMintCaptured(t, "--role", tc.role, "--repo", "testorg/service-template", "--config", cfg)
+
+			if tc.wantErr == "" && res.err != nil {
+				t.Fatalf("mint: %v", res.err)
+			}
+			if tc.wantErr != "" && (res.err == nil || !strings.Contains(res.err.Error(), tc.wantErr) || res.stdout != "") {
+				t.Errorf("err = %v, stdout = %q, want a failed mint naming %q", res.err, res.stdout, tc.wantErr)
+			}
+			if got := g.requests(); !reflect.DeepEqual(got, tc.wantAsked) {
+				t.Errorf("requests asked %v, want %v", got, tc.wantAsked)
+			}
+			if got := g.repositories(); !reflect.DeepEqual(got, tc.wantRepos) {
+				t.Errorf("requests named repositories %v, want %v", got, tc.wantRepos)
 			}
 		})
 	}
