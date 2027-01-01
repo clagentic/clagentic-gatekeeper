@@ -140,6 +140,35 @@ roles:
     app_slug_path: secret/gatekeeper/releaser/app-slug
 ```
 
+### A second role on the same App
+
+Two roles may name the same broker paths and `app_slug`. Each token is narrowed
+to its own role's permissions, and each role has its own entitled identities. A
+role named `repository-creator`, for creating repositories from a template, sits
+beside `merger` this way (see the commented block in
+[`config.example.yaml`](../config.example.yaml)) with this permissions block:
+
+```yaml
+permissions:
+  repository_creation: write
+  contents: read
+```
+
+- Mint it with `--repo` naming the template. That limits which existing
+  repositories the token reaches.
+- The App must have been granted `Repository creation` and the installation must
+  have accepted it, else GitHub refuses the mint.
+- The permission also lets a token holder create an empty repository, a fork or
+  a public one. What is created is up to the caller, not to gatekeeper.
+- `administration` is not needed, and would also allow editing and deleting.
+- Not verified: that GitHub accepts `repository_creation` in a token request, and
+  that a token limited to the template can create from it.
+
+References: GitHub's
+[changelog of 2026-10-13](https://blog.github.com/changelog/2026-10-13-github-app-improvements-for-least-privilege-and-management/)
+and
+[permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
+
 ### Mint-time verification (tome #700, layer (2)->(3))
 
 Two additional gates run at mint time, in front of the broker read:
@@ -250,7 +279,8 @@ login (native accounts, no App/bot projection), so there is no equivalent
 slug to verify or return. This contract is GitHub-domain only.
 
 **Permission keys** are GitHub App permission resource names (e.g. `contents`,
-`pull_requests`, `issues`, `deployments`, `checks`, `statuses`). See the
+`pull_requests`, `issues`, `deployments`, `checks`, `statuses`,
+`repository_creation`). See the
 [GitHub Apps permissions documentation](https://docs.github.com/en/rest/apps/apps)
 for the full list.
 
